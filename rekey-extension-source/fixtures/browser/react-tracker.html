@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- Faithful model of React's input value tracking. React defines an OWN `value` accessor on the
+     node that records every write, then ignores an input event whose recorded value already
+     matches the node's value.
+
+     Note what this fixture proves: writing through the PROTOTYPE setter (which is what
+     autofill-core does) deliberately bypasses React's own accessor, so the recorded value stays
+     stale and React does see the change. This is a guard against regressing that, not a
+     reproduction of the goodlifefitness.com failure. -->
+<html><head><meta charset="utf-8"><title>React-style login</title></head>
+<body>
+<form id="f">
+  <input id="u" type="email" placeholder="Email">
+  <input id="p" type="password" placeholder="Password">
+  <button type="submit">Sign in</button>
+</form>
+<script>
+  window.__probe = { model: { u: '', p: '' }, error: '', swallowed: 0 };
+  ['u','p'].forEach((id) => {
+    const el = document.getElementById(id);
+    const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    let recorded = String(el.value);
+    Object.defineProperty(el, 'value', {
+      configurable: true,
+      get() { return proto.get.call(this); },
+      set(v) { recorded = String(v); proto.set.call(this, v); },
+    });
+    el._valueTracker = { getValue: () => recorded, setValue: (v) => { recorded = String(v); } };
+    el.addEventListener('input', () => {
+      if (el._valueTracker.getValue() === proto.get.call(el)) { window.__probe.swallowed++; return; }
+      el._valueTracker.setValue(proto.get.call(el));
+      window.__probe.model[id] = proto.get.call(el);
+    });
+  });
+  document.getElementById('f').addEventListener('submit', (e) => {
+    e.preventDefault();
+    window.__probe.error = window.__probe.model.p ? '' : 'Please enter your password';
+  });
+</script>
+</body></html>
