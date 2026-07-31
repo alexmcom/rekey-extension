@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- Faithful reconstruction of higgsfield.ai's "Create an account" modal, captured via Chrome
+     metadata 2026-07-30. Alex's bug: Rekey offered "Save this login to Rekey?" here, on a
+     SIGNUP form, with nothing typed in. The tells:
+       • the submit control is a bare <input type="submit"> with no text
+       • the only button in the form says "Continue with Email" (no signup or login word)
+       • the form itself contains NO text at all
+       • "Create an account" and "Already have an account? Log in" sit OUTSIDE the form
+     so every button-scoped signup check on the page returns false. -->
+<html>
+<head><title>Higgsfield AI</title></head>
+<body>
+  <header>
+    <nav><a href="/explore">Explore</a><a href="/pricing">Pricing</a>
+      <button>Login</button><button>Sign up</button></nav>
+  </header>
+  <div role="dialog">
+    <div class="promo">
+      <span>4K Resolution</span><h3>SEEDANCE 2.0 4K</h3>
+      <p>The world's most capable video model at full 4K</p>
+    </div>
+    <div class="panel">
+      <div class="auth">
+        <h2>Create an account</h2>
+        <p>Sign up and generate for free</p>
+        <form>
+          <fieldset>
+            <div><input type="email" name="email" placeholder="Email"></div>
+            <div><input type="password" name="password" placeholder="Password"></div>
+          </fieldset>
+          <input type="submit">
+          <button type="button">Continue with Email</button>
+        </form>
+        <p>Already have an account? <a href="#login">Log in</a></p>
+      </div>
+      <p class="legal">By continuing, I acknowledge the <a href="/privacy">Privacy Policy</a>
+        and agree to the <a href="/terms">Terms of Use</a>.</p>
+    </div>
+  </div>
+</body>
+</html>
