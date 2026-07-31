@@ -116,5 +116,103 @@ function setup(html, url = 'https://accounts.spotify.com/login') {
   ok('single-field login (Sign in) is NOT offered a generated password', findNewPasswordFields(document) === null);
 }
 
+// ── Fills a site's form model actually believes (Jul 28) ─────────────────────
+// Alex on goodlifefitness.com: Rekey filled the password, the box showed dots, and the site
+// still printed "Please enter your password" and refused to submit. A visible value is not
+// enough, the site's own model has to register the change.
+{
+  setup(`<form><input id="p" type="password"></form>`);
+  const el = document.getElementById('p');
+  const seen = [];
+  ['focus','keydown','input','keyup','change','blur','focusout'].forEach((t) =>
+    el.addEventListener(t, () => seen.push(t)));
+  setFieldValue(el, 'Str0ng!Pass#9');
+  ok('fires the full keystroke sequence a validator can hear',
+    ['keydown','input','keyup','change'].every((t) => seen.includes(t)));
+  ok('blurs afterwards so "this field is required" re-runs',
+    seen.includes('blur') || seen.includes('focusout'));
+  ok('input is fired AFTER the value is set, not before',
+    seen.indexOf('input') > seen.indexOf('keydown'));
+}
+
+{
+  // React swallows an input event whose value matches what its tracker last recorded.
+  setup(`<input id="r" type="password">`);
+  const el = document.getElementById('r');
+  el.value = 'old';
+  let rewound = null;
+  el._valueTracker = { setValue: (v) => { rewound = v; } };
+  let sawInput = false;
+  el.addEventListener('input', () => { sawInput = true; });
+  setFieldValue(el, 'brand-new-value');
+  ok("rewinds React's value tracker so the change isn't discarded", rewound === 'old');
+  ok('still lands the new value + input event', el.value === 'brand-new-value' && sawInput);
+}
+
+{
+  // Never claim a fill worked when there was nothing to fill. (Read-only fields are already
+  // rejected upstream by findLoginFields, so they never reach here.)
+  ok('returns false when there is no field', setFieldValue(null, 'nope') === false);
+  setup(`<input id="ok2" type="password">`);
+  ok('returns true when the value really landed', setFieldValue(document.getElementById('ok2'), 'abc') === true);
+}
+
+// ---------------------------------------------------------------------------
+// SIGNUP MODALS WHOSE BUTTONS SAY NOTHING (the higgsfield.ai bug, Jul 30 2026).
+// A create-account box is one email + one password, same as a login, and modern ones
+// submit with a neutral button ("Continue with Email") while the words that identify the
+// form sit OUTSIDE the <form>. Rekey offered "Save this login to Rekey?" on it.
+{
+  setup(`<div class="modal">
+      <h2>Create an account</h2><p>Sign up and generate for free</p>
+      <form><fieldset>
+        <input type="email" name="email" placeholder="Email">
+        <input type="password" name="password" placeholder="Password">
+      </fieldset><input type="submit"><button type="button">Continue with Email</button></form>
+      <p>Already have an account? <a href="#login">Log in</a></p>
+    </div>`, 'https://higgsfield.ai/');
+  ok('signup modal is NOT offered a saved-login fill', findLoginFields(document) === null);
+  const nu = findNewPasswordFields(document);
+  ok('signup modal IS offered a generated password', !!nu && nu.newPass.name === 'password');
+}
+
+// The mirror image must keep working: a real login form that merely links OUT to signup.
+{
+  setup(`<div class="modal">
+      <h2>Welcome back</h2>
+      <form><input type="email" name="email"><input type="password" name="password">
+        <button>Continue</button></form>
+      <p>Don't have an account? <a href="#signup">Sign up</a></p>
+    </div>`, 'https://example.com/');
+  const f = findLoginFields(document);
+  ok('login form linking out to signup still fills', !!f && !!f.pass && !!f.user);
+  ok('...and is not treated as a create-password form', findNewPasswordFields(document) === null);
+}
+
+// A bare "Sign up" link in the page header must NEVER be enough to suppress autofill:
+// refusing to fill is far more costly to the user than not offering to generate.
+{
+  setup(`<body><header><a href="/signup">Sign up</a></header>
+    <form><input type="email" name="email"><input type="password" name="password">
+      <button>Continue</button></form></body>`, 'https://example.com/');
+  const f = findLoginFields(document);
+  ok('a "Sign up" link in the header does not block autofill', !!f && !!f.pass);
+}
+
+// Both on one page: the signup modal must not steal the fill from the real login form.
+{
+  setup(`<body>
+      <div><h2>Create an account</h2>
+        <form id="su"><input type="email" name="e1"><input type="password" name="p1">
+          <button type="button">Continue with Email</button></form>
+        <p>Already have an account? Log in</p></div>
+      <div><form id="li"><input type="email" name="e2"><input type="password" name="p2">
+          <button>Sign in</button></form></div>
+    </body>`, 'https://example.com/');
+  const f = findLoginFields(document);
+  ok('picks the real login form over a signup modal on the same page',
+    !!f && f.pass && f.pass.name === 'p2');
+}
+
 console.log('\n' + (fail === 0 ? '✅ ALL AUTOFILL TESTS PASSED' : '❌ ' + fail + ' FAILED') + '  (' + pass + '/' + (pass + fail) + ')');
 process.exit(fail === 0 ? 0 : 1);

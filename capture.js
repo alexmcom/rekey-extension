@@ -1,6 +1,6 @@
-// capture.js — content script injected on every web page. Two jobs:
+// capture.js, content script injected on every web page. Two jobs:
 //  1) passive login capture (offers to save logins as you browse), and
-//  2) on request, run a rotation IN THIS TAB — this is what powers bulk "rotate all
+//  2) on request, run a rotation IN THIS TAB, this is what powers bulk "rotate all
 //     breached": the popup opens each site in a background tab and messages that tab,
 //     and this script (already injected) does the fill+submit. No broad host permission
 //     needed, because content scripts are granted via the manifest matches.
@@ -9,13 +9,13 @@
     const mod = await import(chrome.runtime.getURL('capture-core.js'));
     const inTopFrame = window.top === window; // only surface the prompt in the main page
 
-    // If THIS page loads already showing a login error — OR we've bounced back to a login
-    // form on an auth URL — a just-submitted login (that navigated here) actually failed.
+    // If THIS page loads already showing a login error, OR we've bounced back to a login
+    // form on an auth URL, a just-submitted login (that navigated here) actually failed.
     // Tell the background to drop any capture it buffered on the way out, so we never save
     // or offer a rejected password. Bounced-back detection catches sites (e.g. Amazon) that
     // reload the sign-in page on failure without a text error string we recognise.
     // Fail closed: a VISIBLE login form on the page we landed on means the credentials we just
-    // sent were rejected. No longer gated on the URL looking auth-ish — a site that redirects to
+    // sent were rejected. No longer gated on the URL looking auth-ish, a site that redirects to
     // a plain URL and words its error in a way we don't recognise would otherwise have let a
     // wrong password survive into the popup's "Save this login?" offer.
     const bouncedBackToLogin = mod.stillShowingLoginForm(document);
@@ -27,6 +27,14 @@
       // and heals suspect/pending accounts even when success arrived via a full-page REDIRECT
       // (where only a tentative capture was ever sent). Harmless no-op if nothing's buffered.
       try { chrome.runtime.sendMessage({ type: 'rekey_confirm_recent' }); } catch (_) {}
+      // Race guard: the outgoing page sends its capture from `pagehide`, which can reach the
+      // service worker AFTER this page has already asked to confirm. One retry a moment later
+      // catches that capture instead of leaving a successful login unsaved. Re-checked against
+      // the page as it is NOW, so an error that appeared in the meantime still blocks it.
+      setTimeout(() => {
+        if (mod.detectLoginError(document) || mod.stillShowingLoginForm(document)) return;
+        try { chrome.runtime.sendMessage({ type: 'rekey_confirm_recent' }); } catch (_) {}
+      }, 1800);
     }
 
     let last = null; // the most recent submitted login, awaiting an outcome
@@ -47,7 +55,7 @@
           settled = true;
           try {
             chrome.runtime.sendMessage({ type: 'rekey_capture', ...cred }, (res) => {
-              if (chrome.runtime.lastError) return; // background asleep — skip prompt
+              if (chrome.runtime.lastError) return; // background asleep, skip prompt
               if (inTopFrame && res && res.unlocked && !res.dupe) offerToSave(cred);
             });
           } catch (_) { /* not ready */ }
@@ -60,7 +68,7 @@
     });
 
     // Full-navigation logins: the page unloads before the timer fires. Buffer the login
-    // tentatively so it isn't lost — if we land on a failed-login page, the block above
+    // tentatively so it isn't lost, if we land on a failed-login page, the block above
     // (detectLoginError on load) will forget it.
     window.addEventListener('pagehide', () => {
       if (!last) return;
@@ -89,7 +97,7 @@ async function setupAutofill() {
   let curUrl = location.href;
   let errorFired = false; // so we report an in-place sign-in error at most once per page/route
 
-  // Is the vault unlocked right now? (No vault data is touched — just a yes/no.)
+  // Is the vault unlocked right now? (No vault data is touched, just a yes/no.)
   const isUnlocked = () => new Promise((res) => {
     try { chrome.runtime.sendMessage({ type: 'rekey_status' }, (st) => res(!chrome.runtime.lastError && !!(st && st.unlocked))); }
     catch (_) { res(false); }
@@ -98,13 +106,13 @@ async function setupAutofill() {
   // The real "Generate & fill" prompt (only shown when the vault is unlocked).
   const showGeneratePrompt = (nu) => {
     prompt.showFillPrompt({
-      title: 'Fill a new strong password?', site: hostOf(),
+      title: 'Fill a new strong password?', site: hostOf(), anchor: nu.newPass,
       sub: 'Rekey generates a strong one. On a new site it saves only once you finish signing up.',
       actionLabel: 'Generate & fill', doneText: '✓ Filled',
       onFill: () => new Promise((resolve) => {
         try {
           chrome.runtime.sendMessage({ type: 'rekey_fill_new', host: hostOf() }, (r) => {
-            if (chrome.runtime.lastError) { resolve({ ok: false, message: "Rekey isn't responding — reload the page and try again." }); return; }
+            if (chrome.runtime.lastError) { resolve({ ok: false, message: "Rekey isn't responding, reload the page and try again." }); return; }
             if (!r || !r.ok) { resolve({ ok: false, locked: !!(r && r.locked) }); return; }
             const a = af.setFieldValue(nu.newPass, r.password);
             const b = nu.confirm ? af.setFieldValue(nu.confirm, r.password) : true;
@@ -123,8 +131,8 @@ async function setupAutofill() {
   const offerGenerate = async (nu) => {
     if (await isUnlocked()) { showGeneratePrompt(nu); return; }
     prompt.showFillPrompt({
-      title: 'Unlock Rekey to generate a password here', site: hostOf(),
-      sub: 'Click the 🔒 Rekey icon in your toolbar and unlock — this will switch to Generate & fill automatically.',
+      title: 'Unlock Rekey to generate a password here', site: hostOf(), anchor: nu.newPass,
+      sub: 'Click the 🔒 Rekey icon in your toolbar and unlock, this will switch to Generate & fill automatically.',
       actionLabel: 'Got it', doneText: ' ',
       onFill: () => ({ ok: true }),
     });
@@ -141,7 +149,7 @@ async function setupAutofill() {
     if (res.found) {
       // We have this login saved → offer to fill it.
       prompt.showFillPrompt({
-        title: 'Fill your saved login?', site: hostOf(), sub: res.username || '',
+        title: 'Fill your saved login?', site: hostOf(), sub: res.username || '', anchor: login && login.pass,
         actionLabel: 'Fill', doneText: '✓ Filled',
         onFill: () => {
           // Re-find fields at click time: on SPA logins the password box can be replaced
@@ -157,10 +165,10 @@ async function setupAutofill() {
       });
     } else if (res.link) {
       // Cross-domain: this looks like the sign-in page for a saved account (the referrer that
-      // sent us here matches that account's domain). Ask the user to confirm the link — Rekey
+      // sent us here matches that account's domain). Ask the user to confirm the link, Rekey
       // NEVER links on its own. On confirm we remember this host, then fill the saved login.
       prompt.showFillPrompt({
-        title: `Fill your ${res.link.site} login here?`, site: hostOf(),
+        title: `Fill your ${res.link.site} login here?`, site: hostOf(), anchor: login && login.pass,
         sub: `This looks like the sign-in page for ${res.link.site}${res.link.username ? ' (' + res.link.username + ')' : ''}. Link it so Rekey fills it here from now on.`,
         actionLabel: 'Fill & remember', doneText: '✓ Filled & linked',
         onFill: () => new Promise((resolve) => {
@@ -168,7 +176,7 @@ async function setupAutofill() {
             // 1) remember the link, 2) re-look-up (now matches via loginHosts), 3) fill.
             chrome.runtime.sendMessage({ type: 'rekey_link_host', host: hostOf(), accountId: res.link.accountId }, () => {
               chrome.runtime.sendMessage({ type: 'rekey_lookup', host: hostOf() }, (r2) => {
-                if (chrome.runtime.lastError || !r2 || !r2.found) { resolve({ ok: false, message: "Linked, but couldn't fill here — open Rekey and try again." }); return; }
+                if (chrome.runtime.lastError || !r2 || !r2.found) { resolve({ ok: false, message: "Linked, but couldn't fill here, open Rekey and try again." }); return; }
                 const fresh = af.findLoginFields(document) || login;
                 if (fresh.user && r2.username) af.setFieldValue(fresh.user, r2.username);
                 const ok = fresh.pass ? af.setFieldValue(fresh.pass, r2.secret) : false;
@@ -181,19 +189,34 @@ async function setupAutofill() {
       });
     } else {
       // Unlocked but this site isn't saved yet → proactively offer to save it, so users don't
-      // have to remember. It's stored after a SUCCESSFUL sign-in only.
+      // have to remember. "Save on sign-in" arms it for the next successful login; "Save now" is
+      // the manual fallback for sites whose success signal Rekey can't detect (SPA auth flows,
+      // signup→verify→login redirects), it saves whatever's typed in the fields right now.
       prompt.showFillPrompt({
-        title: 'Save this login to Rekey?', site: hostOf(),
-        sub: "New site — Rekey will save it once you sign in successfully.",
+        title: 'Save this login to Rekey?', site: hostOf(), anchor: login && login.pass,
+        sub: "New site. Rekey saves it once you sign in, or hit Save now if you've already typed it in.",
         actionLabel: 'Save on sign-in', doneText: '✓ Rekey will save it after you sign in',
         onFill: () => { try { chrome.runtime.sendMessage({ type: 'rekey_arm_save', host: hostOf() }); } catch (_) {} },
+        action2Label: 'Save now',
+        onAction2: () => new Promise((resolve) => {
+          const fresh = af.findLoginFields(document) || login;
+          const user = fresh && fresh.user && fresh.user.value ? String(fresh.user.value).trim() : '';
+          const pass = fresh && fresh.pass && fresh.pass.value ? String(fresh.pass.value) : '';
+          if (!pass) { resolve({ ok: false, message: 'Type your password in the field first, then hit Save now.' }); return; }
+          try {
+            chrome.runtime.sendMessage({ type: 'rekey_save_capture', host: hostOf(), username: user, password: pass }, (r) => {
+              if (chrome.runtime.lastError) { resolve({ ok: false }); return; }
+              resolve({ ok: !!(r && r.ok !== false), doneText: '✓ Saved to Rekey' });
+            });
+          } catch (_) { resolve({ ok: false }); }
+        }),
       });
     }
   };
 
   // Look up this host's saved login and offer to fill/save it. If the vault is LOCKED we can't
   // read it, so proactively nudge the user to unlock first (they'd otherwise get no help on a
-  // login page) — then, once unlocked, re-look-up and swap in the real fill/save offer. Mirrors
+  // login page), then, once unlocked, re-look-up and swap in the real fill/save offer. Mirrors
   // the signup-page unlock nudge so a locked vault is never a silent dead end.
   const lookupAndOffer = (login) => {
     chrome.runtime.sendMessage({ type: 'rekey_lookup', host: hostOf(), referrer: document.referrer }, (res) => {
@@ -201,8 +224,8 @@ async function setupAutofill() {
       if (res.unlocked) { showLoginOffer(res, login); return; }
       // Locked → nudge to unlock, then retry the lookup once the vault opens.
       prompt.showFillPrompt({
-        title: 'Unlock Rekey to fill your saved login', site: hostOf(),
-        sub: 'Click the 🔒 Rekey icon in your toolbar and unlock — this will switch to your saved login automatically.',
+        title: 'Unlock Rekey to fill your saved login', site: hostOf(), anchor: login && login.pass,
+        sub: 'Click the 🔒 Rekey icon in your toolbar and unlock, this will switch to your saved login automatically.',
         actionLabel: 'Got it', doneText: ' ',
         onFill: () => ({ ok: true }),
       });
@@ -223,7 +246,7 @@ async function setupAutofill() {
   const scan = () => {
     if (location.href !== curUrl) { curUrl = location.href; offered = new Set(); errorFired = false; } // new page → fresh offers
 
-    // F1: a sign-in error is now showing — including an in-place SPA error that never reloads
+    // F1: a sign-in error is now showing, including an in-place SPA error that never reloads
     // the page (e.g. RegFox's "Invalid email or password"). Tell the background: it drops any
     // buffered capture AND, if we just filled a SAVED password here, flags it 'suspect' so we
     // stop re-filling a known-bad password. Fire once per page/route so we don't spam it.
@@ -259,7 +282,7 @@ async function setupAutofill() {
 
     if (!offered.has('newpw')) {
       const nu = af.findNewPasswordFields(document);
-      // Only offer when the field is actually visible on screen — not a hidden/background
+      // Only offer when the field is actually visible on screen, not a hidden/background
       // signup form that some sites keep pre-rendered in the DOM.
       if (nu && nu.newPass && af.isOnScreen(nu.newPass)) {
         offered.add('newpw');
@@ -285,7 +308,7 @@ async function setupAutofill() {
 
 // After a "Generate & fill" on a NEW site, only save the account once the signup form is
 // actually submitted AND it goes through (the form disappears / the page navigates). If the
-// user never submits — e.g. a signup modal popped up and they ignored it — nothing is saved,
+// user never submits, e.g. a signup modal popped up and they ignored it, nothing is saved,
 // so no phantom account. Grabs the username from the form at submit time (before navigation).
 function watchSignupSubmit(nu, password) {
   const form = nu.newPass.form || (nu.newPass.closest && nu.newPass.closest('form'));
@@ -323,6 +346,14 @@ function watchSignupSubmit(nu, password) {
     setTimeout(tick, 600);
   };
   try { (form || document).addEventListener('submit', onSubmit, true); } catch (_) {}
+  // Many SPA signups submit via a button + fetch with no native 'submit' event. Treat a click on
+  // the form's submit button as a submit too, so the form-gone / pagehide commit can still fire.
+  // Safe against phantoms: commit() still only runs once the form actually vanishes or the page
+  // navigates away, never while the form is still sitting there after a validation error.
+  try {
+    (form || document).querySelectorAll('button[type="submit"], input[type="submit"]')
+      .forEach((b) => b.addEventListener('click', () => { if (!submitted) onSubmit(); }, true));
+  } catch (_) {}
   window.addEventListener('pagehide', () => { if (submitted) commit(); }, { once: true });
   setTimeout(() => { done = true; }, 180000); // stop watching after 3 min
 }

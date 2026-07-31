@@ -1,7 +1,7 @@
 // Tests passive-capture detection against realistic forms (jsdom).
 // Run: node test-capture.js
 import { JSDOM } from 'jsdom';
-import { extractLogin, looksLikeChangePassword, install, detectLoginError, classifyOutcome, looksLikeAuthUrl, stillShowingLoginForm } from './capture-core.js';
+import { extractLogin, looksLikeChangePassword, install, detectLoginError, classifyOutcome, looksLikeAuthUrl, stillShowingLoginForm, credentialsForSubmitClick, extractLoginNear } from './capture-core.js';
 
 let pass = 0, fail = 0;
 const ok = (l, c) => { console.log((c ? 'PASS ' : 'FAIL ') + l); c ? pass++ : fail++; };
@@ -290,6 +290,97 @@ function setup(html, url = 'https://www.example.com/login') {
   }
   ok('does NOT flag innocent non-English copy as a failure', falsePos.length === 0);
   if (falsePos.length) console.log('   false positives: ' + JSON.stringify(falsePos, null, 1));
+}
+
+// ── Submit-less logins (Jul 28) ───────────────────────────────────────────────
+// Found by Alex on goodlifefitness.com: the login is <form method="get"> with no action,
+// no name/id/autocomplete on either field, and a js-login-submit button that posts the
+// credentials itself. No native `submit` event ever fires, so Rekey captured nothing and
+// the accepted "Save this login?" offer silently saved nothing.
+const GOODLIFE = `<div class="c-login-block"><form class="c-form" name="login-form" method="get">
+  <input type="email" placeholder="Enter email address" value="me@x.com">
+  <input type="password" placeholder="Enter password" value="Gym!pw22">
+  <a class="c-link">Forgot password</a>
+  <button type="submit" class="cmp-button js-login-submit">Log in</button>
+</form></div>`;
+
+{
+  setup(GOODLIFE, 'https://www.goodlifefitness.com/');
+  const btn = document.querySelector('button');
+  const c = credentialsForSubmitClick(document, btn);
+  ok('GoodLife: a click on the login button yields the credential', !!c && c.username === 'me@x.com' && c.password === 'Gym!pw22');
+}
+
+{
+  // The same click through install(), which is what actually runs on the page.
+  setup(GOODLIFE, 'https://www.goodlifefitness.com/');
+  const sent = [];
+  install((c) => sent.push(c));
+  document.querySelector('button').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  ok('GoodLife: install() captures a login with no native submit event',
+    sent.length >= 1 && sent[0].password === 'Gym!pw22' && sent[0].host === 'goodlifefitness.com');
+  ok('GoodLife: the same login is sent only once (submit + click de-duped)', sent.length === 1);
+}
+
+{
+  // Clicking the eye / "Forgot password" next to a filled password is not a login attempt.
+  setup(`<form><input type="email" value="me@x.com"><input type="password" value="pw">
+    <button type="button" class="toggle">Show password</button><a href="/reset">Forgot password?</a>
+    <button type="button" class="submit-cta">Sign in</button></form>`);
+  const byText = (s) => [...document.querySelectorAll('button, a')].find((b) => (b.textContent || '').includes(s));
+  ok('a "Show password" click captures nothing', credentialsForSubmitClick(document, byText('Show password')) === null);
+  ok('a "Forgot password?" click captures nothing', credentialsForSubmitClick(document, byText('Forgot')) === null);
+  ok('a non-submit "Sign in" button still captures', !!credentialsForSubmitClick(document, byText('Sign in')));
+}
+
+{
+  // Clicking a child node inside the button (icon/span) still counts.
+  setup(`<form><input type="email" value="me@x.com"><input type="password" value="pw">
+    <button type="submit"><span id="lbl">Log in</span></button></form>`);
+  ok('a click on a span inside the login button captures', !!credentialsForSubmitClick(document, document.getElementById('lbl')));
+}
+
+{
+  // Form-less SPA login: no <form> anywhere, just two inputs and a div-button.
+  setup(`<header><input type="search" value="dumbbells"></header>
+    <div class="auth"><input type="email" value="spa@x.com"><input type="password" value="spapw">
+    <div role="button" class="login-btn">Sign in</div></div>`, 'https://app.example.com/');
+  const c = credentialsForSubmitClick(document, document.querySelector('[role="button"]'));
+  ok('form-less SPA login captures, and takes the email not the search box',
+    !!c && c.username === 'spa@x.com' && c.password === 'spapw');
+}
+
+{
+  // Enter in the password box is a login attempt too.
+  setup(`<div><input type="email" value="key@x.com"><input type="password" id="p" value="keypw"></div>`);
+  const sent = [];
+  install((c) => sent.push(c));
+  const p = document.getElementById('p');
+  p.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  ok('Enter in the password field captures the login', sent.length === 1 && sent[0].password === 'keypw');
+}
+
+{
+  // Change-password forms stay out of capture on every new path.
+  setup(`<form><input type="password" id="cur" autocomplete="current-password" value="old">
+    <input type="password" id="nw" autocomplete="new-password" value="new">
+    <button type="submit">Update password</button></form>`);
+  ok('change-password form: button click captures nothing', credentialsForSubmitClick(document, document.querySelector('button')) === null);
+  ok('change-password form: Enter captures nothing', extractLoginNear(document.getElementById('nw'), document) === null);
+}
+
+{
+  // A set-password form with no <form> element must not be captured as a login either.
+  setup(`<div><input type="password" value="new1"><input type="password" value="new1">
+    <div role="button">Continue</div></div>`);
+  ok('form-less set-password (two filled boxes) captures nothing',
+    credentialsForSubmitClick(document, document.querySelector('[role="button"]')) === null);
+}
+
+{
+  // An empty password box means the user hasn't typed anything yet.
+  setup(`<form><input type="email" value="me@x.com"><input type="password" value=""><button type="submit">Log in</button></form>`);
+  ok('clicking Log in with an empty password captures nothing', credentialsForSubmitClick(document, document.querySelector('button')) === null);
 }
 
 console.log('\n' + (fail === 0 ? '✅ ALL CAPTURE TESTS PASSED' : '❌ ' + fail + ' FAILED') + '  (' + pass + '/' + (pass + fail) + ')');

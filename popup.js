@@ -47,7 +47,7 @@ async function init() {
   const meta = await local.get('meta');
   if (!meta) return showSetup();
 
-  // Already unlocked this browser session? reuse the cached key — unless auto-lock expired.
+  // Already unlocked this browser session? reuse the cached key, unless auto-lock expired.
   const sk = await session.get('sk');
   if (sk) {
     const unlockedAt = await session.get('unlockedAt');
@@ -68,7 +68,7 @@ async function init() {
 
 async function getLockMinutes() {
   const v = await local.get('lockAfterMin');
-  return v == null ? 30 : v; // default 30 minutes; 0 = never (raised from 15 — F10: locked too eagerly)
+  return v == null ? 30 : v; // default 30 minutes; 0 = never (raised from 15, F10: locked too eagerly)
 }
 
 const GATE_VIEWS = ['setupView', 'kitView', 'unlockView', 'recoveryView', 'resetMasterView'];
@@ -84,20 +84,20 @@ function showSetup() {
   $('mp1').oninput = updateMasterStrength;
   $('mp2').addEventListener('keydown', (e) => { if (e.key === 'Enter') createVault(); });
 }
-// Live feedback on the master password — it protects everything, so weak ones are blocked.
+// Live feedback on the master password, it protects everything, so weak ones are blocked.
 function updateMasterStrength() {
   const v = $('mp1').value, el = $('mpStrength');
   if (!v) { el.textContent = ''; return; }
   const s = scorePassword(v);
   const colors = ['#ff5a5f', '#ff5a5f', '#ffb020', '#2fd27a', '#2fd27a'];
-  el.textContent = 'Master password strength: ' + s.label + (s.score < 2 ? ' — too weak, make it longer or add variety' : '');
+  el.textContent = 'Master password strength: ' + s.label + (s.score < 2 ? ', too weak, make it longer or add variety' : '');
   el.style.color = colors[s.score];
 }
 async function createVault() {
   const p1 = $('mp1').value, p2 = $('mp2').value;
   const err = $('setupErr');
   if (p1.length < 8) return (err.textContent = 'Use at least 8 characters.');
-  if (scorePassword(p1).score < 2) return (err.textContent = 'That master password is too weak — it protects your whole vault. Make it longer (a passphrase works great) or add uppercase, numbers, and symbols.');
+  if (scorePassword(p1).score < 2) return (err.textContent = 'That master password is too weak, it protects your whole vault. Make it longer (a passphrase works great) or add uppercase, numbers, and symbols.');
   if (p1 !== p2) return (err.textContent = 'The two passwords don\'t match.');
   err.textContent = '';
 
@@ -118,9 +118,9 @@ async function createVault() {
   showRecoveryKit(recoveryKey);
 }
 
-// ---- RECOVERY KIT — the safety net. Shown at setup, but SKIPPABLE: the user can enter
+// ---- RECOVERY KIT, the safety net. Shown at setup, but SKIPPABLE: the user can enter
 // their vault right away and is gently reminded to save it until they do. (Value first,
-// safety homework second — instead of a wall before any payoff.) ----
+// safety homework second, instead of a wall before any payoff.) ----
 async function showRecoveryKit(recoveryKey) {
   showGate('kitView');
   $('kitKey').textContent = recoveryKey;
@@ -129,7 +129,7 @@ async function showRecoveryKit(recoveryKey) {
   $('kitCopy').onclick = async () => { try { await navigator.clipboard.writeText(recoveryKey); $('kitCopy').textContent = 'Copied ✓'; } catch (_) {} };
   $('kitDownload').onclick = async () => { await exportBackup(); $('kitDownload').textContent = '✓ Kit downloaded'; await clearRecoveryPending(); };
   $('kitAck').onchange = async () => { if ($('kitAck').checked) await clearRecoveryPending(); };
-  $('kitDone').disabled = false; // don't block entry — they can save it later
+  $('kitDone').disabled = false; // don't block entry, they can save it later
   $('kitDone').onclick = () => openApp();
 }
 async function clearRecoveryPending() { recoveryPending = false; await local.set('recoveryPending', false); await session.remove('pendingRecoveryKey'); }
@@ -150,7 +150,7 @@ function showUnlock() {
 async function unlock() {
   const err = $('unlockErr');
   const meta = await local.get('meta');
-  if (!meta || !meta.masterWrap) { err.textContent = 'Older vault format — please Remove and re-add the extension to upgrade.'; return; }
+  if (!meta || !meta.masterWrap) { err.textContent = 'Older vault format, please Remove and re-add the extension to upgrade.'; return; }
   try {
     const mp = $('mpUnlock').value;
     key = await unwrapKey(await deriveKey(mp, meta.salt, meta.iters || LEGACY_PBKDF2_ITERS), meta.masterWrap); // throws if wrong
@@ -205,7 +205,7 @@ async function saveVault() { await local.set('vault', await encryptJSON(key, vau
 
 // ---- MAIN APP ----
 function openApp() {
-  setLockBadge(false); // vault is open now — clear the lock badge
+  setLockBadge(false); // vault is open now, clear the lock badge
   show($('gate'), false); show($('app'), true);
   show($('lockBtn'), true);
   local.get('recoveryPending').then((v) => { recoveryPending = !!v; renderVault(); });
@@ -216,7 +216,7 @@ function openApp() {
   $('tabHistory').onclick = () => switchTab('history');
   $('scanBtn').onclick = scanAll;
   $('addToggle').onclick = toggleAddForm;
-  // Settings & backup are tucked into a collapsible panel so the main screen stays calm —
+  // Settings & backup are tucked into a collapsible panel so the main screen stays calm -
   // just Scan, Add, and your accounts. Everything else is one click away under here.
   $('settingsToggle').onclick = () => {
     const p = $('settingsPanel');
@@ -250,14 +250,14 @@ async function changeMasterPassword() {
   const err = $('cmpErr');
   const cur = $('cmpCur').value, n1 = $('cmpNew1').value, n2 = $('cmpNew2').value;
   if (n1.length < 8) return (err.textContent = 'New password must be at least 8 characters.');
-  if (scorePassword(n1).score < 2) return (err.textContent = 'Too weak — it protects your whole vault. Use a longer passphrase or add uppercase, numbers, and symbols.');
+  if (scorePassword(n1).score < 2) return (err.textContent = 'Too weak, it protects your whole vault. Use a longer passphrase or add uppercase, numbers, and symbols.');
   if (n1 !== n2) return (err.textContent = 'The new passwords don\'t match.');
   const meta = await local.get('meta');
   try {
     await unwrapKey(await deriveKey(cur, meta.salt, meta.iters || LEGACY_PBKDF2_ITERS), meta.masterWrap); // verify current (throws if wrong)
   } catch (_) { return (err.textContent = 'Current master password is incorrect.'); }
   err.textContent = '';
-  // Just re-wrap the DEK under the new password — no vault re-encryption, recovery key unaffected.
+  // Just re-wrap the DEK under the new password, no vault re-encryption, recovery key unaffected.
   const newSalt = randomSaltB64();
   const newMasterWrap = await wrapKey(await deriveKey(n1, newSalt, meta.iters || LEGACY_PBKDF2_ITERS), key);
   const newMeta = { ...meta, salt: newSalt, masterWrap: newMasterWrap };
@@ -268,7 +268,7 @@ async function changeMasterPassword() {
     const cfg = await getSyncCfg();
     if (cfg && cfg.email) {
       // Derive the OLD auth token from the current password we just verified (reliable),
-      // not from a session cache that might be missing — otherwise sync auth could desync.
+      // not from a session cache that might be missing, otherwise sync auth could desync.
       const oldAh = await deriveAuthHash(cur, cfg.email);
       const newAh = await deriveAuthHash(n1, cfg.email);
       await syncApi(cfg.url, '/change-auth', { email: cfg.email, authHash: oldAh, newAuthHash: newAh, meta: newMeta });
@@ -286,7 +286,7 @@ async function regenerateRecoveryKey() {
   const recoverySalt = randomSaltB64();
   const recoveryWrap = await wrapKey(await deriveKey(recoveryKey, recoverySalt, meta.iters || LEGACY_PBKDF2_ITERS), key); // key = DEK
   await local.set('meta', { ...meta, recoverySalt, recoveryWrap });
-  $('scanStatus').innerHTML = `<span class="ok">✓ New recovery key — save it now:</span><br><code style="color:#8fa6ff;word-break:break-all;font-size:13px">${esc(recoveryKey)}</code>`;
+  $('scanStatus').innerHTML = `<span class="ok">✓ New recovery key, save it now:</span><br><code style="color:#8fa6ff;word-break:break-all;font-size:13px">${esc(recoveryKey)}</code>`;
 }
 
 async function exportBackup() {
@@ -298,14 +298,14 @@ async function exportBackup() {
   const a = document.createElement('a');
   a.href = url; a.download = 'rekey-backup-' + new Date().toISOString().slice(0, 10) + '.json';
   document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
-  $('scanStatus').innerHTML = '<span class="ok">✓ Backup saved.</span> Keep it somewhere safe — it\'s encrypted with your master password, so it\'s useless to anyone without it.';
+  $('scanStatus').innerHTML = '<span class="ok">✓ Backup saved.</span> Keep it somewhere safe, it\'s encrypted with your master password, so it\'s useless to anyone without it.';
 }
 
 async function restoreBackup(e) {
   const file = e.target.files && e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  if (!confirm('Restoring REPLACES your current vault with the one in this backup — and you\'ll need the master password that backup was made with to open it. Make sure you have it. Continue?')) return;
+  if (!confirm('Restoring REPLACES your current vault with the one in this backup, and you\'ll need the master password that backup was made with to open it. Make sure you have it. Continue?')) return;
   let parsed;
   try { parsed = readBackup(await file.text()); }
   catch (err) { $('scanStatus').innerHTML = `<span class="breachnote">${esc(err.message || 'Invalid file')}</span>`; return; }
@@ -402,7 +402,7 @@ async function importFromFile(e) {
   await autoScanUnchecked(); // auto-scan the new logins instead of making the user press "Scan"
   const b = computeHealth(vault.accounts).breached;
   st.innerHTML = b
-    ? `<span class="breachnote">✓ Imported ${added}. ⚠ ${b} of your passwords were found in known breaches — rotate those.</span>`
+    ? `<span class="breachnote">✓ Imported ${added}. ⚠ ${b} of your passwords were found in known breaches, rotate those.</span>`
     : `<span class="safenote">✓ Imported ${added}. None were found in known breaches.</span>`;
 }
 
@@ -442,7 +442,7 @@ async function deleteAccount(id) {
   const acct = vault.accounts.find((a) => a.id === id);
   if (!confirm('Remove ' + (acct ? acct.site : 'this account') + ' from your vault?')) return;
   vault.accounts = vault.accounts.filter((a) => a.id !== id);
-  // Drop this account's rotation receipts too — otherwise deleting a login leaves orphaned
+  // Drop this account's rotation receipts too, otherwise deleting a login leaves orphaned
   // "verified" receipts in history for an account that no longer exists (the stale-history
   // half of F6: delete Facebook, re-add it, and old receipts still claimed "Verified").
   vault.history = pruneHistoryForAccount(vault.history, id);
@@ -472,8 +472,8 @@ async function autoScanUnchecked() {
   if (!targets.length) return;
   let changed = false;
   for (const acct of targets) {
-    if (!vault || !key) return; // vault was locked mid-scan — stop, don't save with a null key
-    try { await checkBreach(acct); changed = true; } catch (_) { /* offline — leave as unknown, try next time */ }
+    if (!vault || !key) return; // vault was locked mid-scan, stop, don't save with a null key
+    try { await checkBreach(acct); changed = true; } catch (_) { /* offline, leave as unknown, try next time */ }
   }
   if (changed && vault && key) { await saveVault(); renderVault(); updateBadge(); }
 }
@@ -486,8 +486,8 @@ async function scanAll() {
   if (!targets.length) {
     btn.disabled = false;
     st.innerHTML = vault.accounts.length
-      ? '<span class="user">Nothing to scan — your saved logins all sign in via SSO/passkey (no password to check).</span>'
-      : '<span class="user">No passwords to scan yet — add or import a login first.</span>';
+      ? '<span class="user">Nothing to scan, your saved logins all sign in via SSO/passkey (no password to check).</span>'
+      : '<span class="user">No passwords to scan yet, add or import a login first.</span>';
     return;
   }
   let breached = 0, checked = 0, failed = 0;
@@ -517,7 +517,7 @@ function fmt(iso) {
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-// The card header: a site favicon (from Chrome's local cache — no network call, so the
+// The card header: a site favicon (from Chrome's local cache, no network call, so the
 // vault's contents never leak) with a colored letter-badge underneath as the fallback,
 // then the site + username. If the favicon image fails to load, wireFavicons() drops it
 // and the badge shows through.
@@ -530,7 +530,7 @@ function siteHeader(a) {
     u.searchParams.set('pageUrl', 'https://' + domain);
     u.searchParams.set('size', '32');
     favUrl = u.href;
-  } catch (_) { /* no favicon API — badge only */ }
+  } catch (_) { /* no favicon API, badge only */ }
   const img = favUrl ? `<img class="favicon" src="${esc(favUrl)}" alt="">` : '';
   return `<div class="sitehead">
       <span class="fav" style="background:${mono.bg}"><span class="favmono">${esc(mono.letter)}</span>${img}</span>
@@ -550,7 +550,7 @@ function wireFavicons(root) {
 // of a hard wall at setup. Wired after render.
 function recoveryBanner() {
   return recoveryPending
-    ? `<div class="breachnote" id="recRemind" style="cursor:pointer">🔑 Finish protecting your vault — save your recovery key so you can never get locked out. <u>Save it now</u></div>`
+    ? `<div class="breachnote" id="recRemind" style="cursor:pointer">🔑 Finish protecting your vault, save your recovery key so you can never get locked out. <u>Save it now</u></div>`
     : '';
 }
 function wireRecoveryBanner() { const b = $('recRemind'); if (b) b.onclick = reopenRecoveryKit; }
@@ -567,7 +567,7 @@ function renderVault() {
   if (!vault.accounts.length) {
     host.innerHTML = recoveryBanner() + `<div class="empty">
       <div style="font-size:15px;font-weight:700;margin-bottom:8px">Welcome to Rekey 👋</div>
-      <div style="color:#c4ccdb;margin-bottom:14px;line-height:1.5">Rekey <b style="color:#fff">finds passwords caught in data breaches and changes them for you</b> — keeping the old one working until the new one's confirmed. Add your logins so it can start watching your back.</div>
+      <div style="color:#c4ccdb;margin-bottom:14px;line-height:1.5">Rekey <b style="color:#fff">finds passwords caught in data breaches and walks you through changing them</b>, keeping the old one working until the new one's confirmed. Add your logins so it can start watching your back.</div>
       Two ways to fill your vault:<br><br>
       ➕ Click <b>+ Add account</b> above to add one login.<br>
       ⬇️ Or <b>Import from Chrome / CSV</b> to bring them all in at once.<br><br>
@@ -589,8 +589,8 @@ function renderVault() {
     else if (st === 'breached') note = `<div class="breachnote">⚠ Found in ${Number(a.breachCount).toLocaleString()} known breaches. Change it now.</div>`;
     else if (st === 'safe') note = `<div class="safenote">✓ Not found in known breaches.</div>`;
     const sampleNote = sample ? `<div class="ssoguide">👋 This is a <b>sample</b> account so you can see how Rekey works. It won’t autofill or rotate on real sites. Click <b>Edit</b> to make it your real login, or <b>Remove</b> it.</div>` : '';
-    const reusedNote = (!sample && reused.has(a.id)) ? `<div class="reusednote">⚠ Reused password — the same password is on more than one account.</div>` : '';
-    const weakNote = (!sample && a.secret && scorePassword(a.secret).score <= 1) ? `<div class="reusednote">⚠ Weak password — short or simple. Change it to a strong one.</div>` : '';
+    const reusedNote = (!sample && reused.has(a.id)) ? `<div class="reusednote">⚠ Reused password, the same password is on more than one account.</div>` : '';
+    const weakNote = (!sample && a.secret && scorePassword(a.secret).score <= 1) ? `<div class="reusednote">⚠ Weak password, short or simple. Change it to a strong one.</div>` : '';
     const staleNote = (!sample && isStale(a)) ? `<div class="reusednote">⏰ Due for rotation (over 90 days old).</div>` : '';
     const linkNote = a.authType === 'emaillink' ? `<div class="ssoguide">Signs in via <b>email code / magic link</b>. Your main login is your email, but the password still works as a fallback, so rotating it still closes that door.</div>` : '';
     // Success stays quiet: a freshly rotated password just shows a subtle "restore" option
@@ -598,16 +598,16 @@ function renderVault() {
     const verifyNote = (!sample && a.verify === 'pending' && a.prevSecret)
       ? `<div class="user" style="margin-top:4px">New password saved · <button class="link restore">restore old one</button> if it didn't work</div>`
       : (a.verify === 'reverted')
-      ? `<div class="reusednote">↩ That rotation didn't take — your <b>previous</b> password was restored, so you're not locked out.</div>`
+      ? `<div class="reusednote">↩ That rotation didn't take, your <b>previous</b> password was restored, so you're not locked out.</div>`
       : '';
     // F1: this stored password was rejected by the site right after we filled it. We hold it
-    // back from autofill and heal it automatically once you sign in with the right one — but
+    // back from autofill and heal it automatically once you sign in with the right one, but
     // surface it so you know, with an escape hatch if it was flagged by mistake.
     const suspectNote = (!sample && a.suspect)
-      ? `<div class="reusednote">⚠ This saved password looks wrong — the site rejected it. Rekey won't autofill it until you sign in with the correct one. <button class="link clearsuspect">It's actually right</button></div>`
+      ? `<div class="reusednote">⚠ This saved password looks wrong, the site rejected it. Rekey won't autofill it until you sign in with the correct one. <button class="link clearsuspect">It's actually right</button></div>`
       : '';
     // Transparency for cross-domain auth linking: show every sign-in host you've linked to this
-    // account, each with a one-click unlink — so a link is always visible and reversible.
+    // account, each with a one-click unlink, so a link is always visible and reversible.
     const loginHostsNote = (!sample && (a.loginHosts || []).length)
       ? `<div class="user" style="margin-top:4px">🔗 Also signs in at: ${a.loginHosts.map((h) => `${esc(h)} <button class="link unlink" data-host="${esc(h)}">unlink</button>`).join(', ')}</div>`
       : '';
@@ -721,7 +721,7 @@ function renderBulkBar() {
   if (!bar) return;
   const n = breachedRotatable(vault.accounts).length;
   if (n === 0 || bulkRunning) { bar.innerHTML = ''; return; }
-  bar.innerHTML = `<button class="bulkbtn" id="bulkBtn">⚡ Change all ${n} breached password${n === 1 ? '' : 's'}</button>`;
+  bar.innerHTML = `<button class="bulkbtn" id="bulkBtn">Change breached accounts (${n})</button>`;
   $('bulkBtn').onclick = bulkRotate;
 }
 
@@ -751,7 +751,7 @@ function rotateFailReason(res) {
     : res.stage === '2fa' ? 'needs a 2FA code'
     : res.stage === 'passwordless' ? 'email-code login'
     : res.stage === 'sso' ? 'signs in with ' + (res.provider || 'SSO')
-    : res.stage === 'notfound' ? "no automatic change-password page — change it in the site's settings"
+    : res.stage === 'notfound' ? "no automatic change-password page, change it in the site's settings"
     : res.stage === 'locate' ? "couldn't find the form"
     : res.stage === 'verify' ? 'change not confirmed'
     : (res.message || 'skipped');
@@ -759,7 +759,7 @@ function rotateFailReason(res) {
 
 // --- Self-learning loop (learn-core.js): remember the recipe that WORKED on a site, and
 // record failures so the engine flags "needs teaching" instead of silently retrying the same
-// doomed approach. Best-effort — learning never blocks or breaks a rotation. Persisted to
+// doomed approach. Best-effort, learning never blocks or breaks a rotation. Persisted to
 // local storage so it survives across sessions (and, later, seeds shared community recipes). ---
 async function persistLearned() { try { await local.set('learnedRecipes', learnedRecipes); } catch (_) {} }
 
@@ -789,7 +789,7 @@ async function learnFromTab(tabId, host, viaExecuteScript) {
 
 // A change-password URL we TRUST for this site: one we learned from a past successful
 // rotation here, or a curated verified one. Never a /.well-known/ guess. Returns null when
-// we have no known-good page — in that case we hand off instead of opening a made-up link
+// we have no known-good page, in that case we hand off instead of opening a made-up link
 // that 404s (the WeTransfer "spiral" problem).
 function trustedChangeUrl(acct) {
   const learned = learnedRecipes[normalizeDomain(acct.site)];
@@ -798,7 +798,7 @@ function trustedChangeUrl(acct) {
 
 // Open the site's change-password page in a BACKGROUND tab, rotate for real, close it.
 // Returns { ok:true, newPw } on a confirmed change, or { ok:false, reason }. NEVER commits
-// to the vault — the caller commits only on ok, so a failed attempt can't lock you out.
+// to the vault, the caller commits only on ok, so a failed attempt can't lock you out.
 // Only opens a URL we TRUST (learned or curated); if there's none, it returns without opening
 // anything, so Rekey never sends you to a guessed link that 404s.
 async function rotateViaBackgroundTab(acct, onStep) {
@@ -836,7 +836,7 @@ async function bulkRotate() {
   const panel = $('bulkProgress');
   show(panel, true);
   const rows = targets.map((a) => `<div class="prow" data-id="${a.id}"><span>${esc(a.site)}</span><span class="run">waiting…</span></div>`).join('');
-  panel.innerHTML = `<div class="phead">Rotating ${targets.length} breached account${targets.length === 1 ? '' : 's'}…</div>${rows}`;
+  panel.innerHTML = `<div class="phead">Working through ${targets.length} breached account${targets.length === 1 ? '' : 's'}, one at a time. Rekey changes the ones it can and hands off the rest.</div>${rows}`;
   const setRow = (id, cls, text) => { const el = panel.querySelector(`.prow[data-id="${id}"] span:last-child`); if (el) { el.className = cls; el.textContent = text; } };
 
   let ok = 0; const attention = [];
@@ -844,12 +844,12 @@ async function bulkRotate() {
     setRow(acct.id, 'run', 'opening…');
     const r = await rotateViaBackgroundTab(acct, (s) => setRow(acct.id, 'run', s));
     if (r.ok) { await commitRotated(acct, r.newPw); setRow(acct.id, 'ok', '✓ rotated'); ok++; }
-    else { setRow(acct.id, 'bad', '⚠ ' + r.reason); attention.push(acct.site + ' — ' + r.reason); }
+    else { setRow(acct.id, 'bad', '⚠ ' + r.reason); attention.push(acct.site + ', ' + r.reason); }
   }
 
   panel.querySelector('.phead').innerHTML = ok === targets.length
     ? `<span class="ok">✓ Rotated all ${ok}. Each old password was kept until the new one was confirmed.</span>`
-    : `<span>Rotated ${ok} of ${targets.length}. ${attention.length} still need a hand (see above) — do those manually or use Teach this page.</span>`;
+    : `<span>Rotated ${ok} of ${targets.length}. ${attention.length} still need a hand (see above), do those manually or use Teach this page.</span>`;
   bulkRunning = false;
   renderVault();
 }
@@ -881,9 +881,9 @@ function renderKeystones() {
     const conBtn = conUrl ? `<a class="btn ghost" href="${esc(conUrl)}" target="_blank" rel="noopener">Connected apps</a>` : '';
     html += `<div class="keystone">
       <div class="kh">⚠ ${n} account${n === 1 ? '' : 's'} depend${n === 1 ? 's' : ''} on your ${esc(provider)} login</div>
-      <div class="kb">That single login is the key to all of them — secure it and you protect every one at once.</div>
+      <div class="kb">That single login is the key to all of them, secure it and you protect every one at once.</div>
       <div class="rowbtns">${secBtn}${conBtn}</div>
-      <div class="tip">Make sure 2-factor authentication is ON for your ${esc(provider)} account — it's the biggest thing protecting these.</div>
+      <div class="tip">Make sure 2-factor authentication is ON for your ${esc(provider)} account, it's the biggest thing protecting these.</div>
     </div>`;
   }
   return html;
@@ -979,7 +979,7 @@ async function rotate(acct, card) {
   const status = card.querySelector('.status');
   const btn = card.querySelector('.rotate');
   if (isSampleAccount(acct)) {
-    status.innerHTML = '<span class="breachnote">This is Rekey’s built-in <b>sample</b> account (placeholder login). Click <b>Edit</b> to enter your real credentials, or <b>Remove</b> it — then rotation will work for real.</span>';
+    status.innerHTML = '<span class="breachnote">This is Rekey’s built-in <b>sample</b> account (placeholder login). Click <b>Edit</b> to enter your real credentials, or <b>Remove</b> it, then rotation will work for real.</span>';
     return;
   }
   btn.disabled = true;
@@ -990,10 +990,10 @@ async function rotate(acct, card) {
     return realRotate(acct, card, tab.id, host);
   }
   // Off-site: open the site's change-password page in a background tab and rotate FOR REAL.
-  // If it can't be done automatically, we say so and leave the saved password untouched —
+  // If it can't be done automatically, we say so and leave the saved password untouched -
   // never a silent overwrite that would lock you out.
   // Only auto-open-and-rotate when we have a URL we TRUST (learned or curated). Otherwise go
-  // straight to the honest hand-off — never open a guessed /.well-known/ link that 404s.
+  // straight to the honest hand-off, never open a guessed /.well-known/ link that 404s.
   if (trustedChangeUrl(acct)) {
     status.innerHTML = `<span class="step">Opening <b>${esc(normalizeDomain(acct.site))}</b>’s change-password page…</span>`;
     const r = await rotateViaBackgroundTab(acct, (s) => { status.innerHTML = `<span class="step">${esc(s)}</span>`; });
@@ -1018,7 +1018,7 @@ async function commitRotated(acct, newPw) {
   await saveVault();
 }
 
-// Honest guided hand-off — the GENERIC path that works on ANY site that gates password
+// Honest guided hand-off, the GENERIC path that works on ANY site that gates password
 // changes behind its own account settings / re-auth (WeTransfer, GitHub, banks, most apps).
 // Rekey doesn't guess a deep-link (those 404 or bounce a logged-in user). It opens the site
 // where you're ALREADY SIGNED IN, copies a fresh strong password, and gives the same simple
@@ -1046,7 +1046,7 @@ function guidedHandoff(acct, card, reason) {
   $('hoOpen') && ($('hoOpen').onclick = async () => {
     const newPw = genPassword(20);
     try { await navigator.clipboard.writeText(newPw); } catch (_) {}
-    // Opening an active tab CLOSES this popup — so remember the pending change (encrypted in
+    // Opening an active tab CLOSES this popup, so remember the pending change (encrypted in
     // session) BEFORE opening. When the user reopens Rekey, checkPendingManual() prompts them
     // to save it. This is what makes the hand-off actually finishable.
     try { await stashPendingManual(acct, newPw); } catch (_) {}
@@ -1066,11 +1066,11 @@ function guidedHandoff(acct, card, reason) {
   });
 }
 
-// "Teach this page" — the MANUAL counterpart to auto-learning. For a site Rekey can't rotate
+// "Teach this page", the MANUAL counterpart to auto-learning. For a site Rekey can't rotate
 // automatically, the user navigates to its REAL change-password page and clicks this; Rekey
 // reads the form (learnRecipe) and remembers the exact URL + fields, so every future rotation
 // on this site goes straight there instead of guessing (and, once shared, for everyone too).
-// No password is entered or changed here — it only records where the form is.
+// No password is entered or changed here, it only records where the form is.
 async function teachPage(acct, card) {
   const status = card.querySelector('.status');
   const site = normalizeDomain(acct.site);
@@ -1113,11 +1113,16 @@ async function checkPendingManual() {
   const blob = await session.get('pendingManual');
   if (!blob) return;
   let pm; try { pm = await decryptJSON(key, blob); } catch (_) { await session.remove('pendingManual'); return; }
+  // Expire stale reminders. A pending change older than 2 hours is almost certainly abandoned or
+  // left over from an earlier session, and the freshly generated password is no longer reliably
+  // on the clipboard by then. Clear it silently instead of nagging about an old, unrelated site.
+  const MAX_AGE_MS = 2 * 60 * 60 * 1000;
+  if (!pm.ts || Date.now() - pm.ts > MAX_AGE_MS) { await session.remove('pendingManual'); return; }
   const acct = vault.accounts.find((a) => a.id === pm.accountId);
   if (!acct) { await session.remove('pendingManual'); return; }
   const st = $('scanStatus');
-  st.innerHTML = `<div class="ssoguide">Did you finish changing your password on <b>${esc(normalizeDomain(pm.site))}</b>? (The new one is on your clipboard.)
-    <div style="margin-top:6px"><button class="btn" id="pmSave">✓ Yes — save it to Rekey</button> &nbsp; <button class="link" id="pmNo">Not yet / cancel</button></div></div>`;
+  st.innerHTML = `<div class="ssoguide">Did you finish changing your password on <b>${esc(normalizeDomain(pm.site))}</b>?
+    <div style="margin-top:6px"><button class="btn" id="pmSave">✓ Yes, save it to Rekey</button> &nbsp; <button class="link" id="pmCopy">Copy new password</button> &nbsp; <button class="link" id="pmNo">Not yet / cancel</button></div></div>`;
   $('pmSave').onclick = async () => {
     const a = vault.accounts.find((x) => x.id === pm.accountId);
     if (a) await commitRotated(a, pm.newPw);
@@ -1125,6 +1130,9 @@ async function checkPendingManual() {
     renderVault();
     st.innerHTML = '<span class="ok">✓ Saved.</span> Rekey will confirm it the next time you sign in (and restore the old one if it didn\'t take).';
   };
+  $('pmCopy') && ($('pmCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(pm.newPw); $('pmCopy').textContent = 'Copied ✓'; } catch (_) {}
+  });
   $('pmNo').onclick = async () => { await session.remove('pendingManual'); st.textContent = ''; };
 }
 
@@ -1150,18 +1158,18 @@ async function realRotate(acct, card, tabId, host) {
     status.innerHTML = '<span class="user">Left as-is.</span>'; btn.disabled = false; return;
   }
   if (!res.ok && res.stage === 'passkey') {
-    const mark = confirm('This looks like it uses a passkey (Touch ID / Face ID / security key) — there is no password to rotate here.\n\nMark it as a passkey account so Rekey stops trying?');
+    const mark = confirm('This looks like it uses a passkey (Touch ID / Face ID / security key), there is no password to rotate here.\n\nMark it as a passkey account so Rekey stops trying?');
     if (mark) { await setAuthType(acct.id, 'passkey', acct.provider || null); return; }
     status.innerHTML = '<span class="user">Left as-is.</span>'; btn.disabled = false; return;
   }
   if (!res.ok && res.stage === 'passwordless') {
-    const mark = confirm('This page signs in with an email code or magic link — your main login is your email, not a password.\n\nMark this account that way so Rekey is honest about it? (You can still keep a rotatable password as a fallback.)');
+    const mark = confirm('This page signs in with an email code or magic link, your main login is your email, not a password.\n\nMark this account that way so Rekey is honest about it? (You can still keep a rotatable password as a fallback.)');
     if (mark) { await setAuthType(acct.id, 'emaillink', null); return; }
     status.innerHTML = '<span class="user">Left as-is.</span>'; btn.disabled = false; return;
   }
   if (!res.ok && res.stage === '2fa') {
     // Pause: the site wants a 2FA code. User enters it on the page, finishes, then we re-check.
-    status.innerHTML = `<span class="step">${esc(res.message)}</span><div style="margin-top:8px"><button class="btn" id="done2fa">I finished — check</button></div>`;
+    status.innerHTML = `<span class="step">${esc(res.message)}</span><div style="margin-top:8px"><button class="btn" id="done2fa">I finished, check</button></div>`;
     const recipe = learnedRecipes[normalizeDomain(host)] || recipeForSite(acct.site);
     status.querySelector('#done2fa').onclick = async () => {
       status.innerHTML = '<span class="step">Checking…</span>';
@@ -1175,7 +1183,7 @@ async function realRotate(acct, card, tabId, host) {
         status.innerHTML = `<span class="ok">✓ Rotated on ${esc(host)}.</span> New password saved after the 2-factor step.`;
         setTimeout(renderVault, 1700);
       } else {
-        status.innerHTML = '<span class="breachnote">Not confirmed. Old password kept — nothing lost.</span>';
+        status.innerHTML = '<span class="breachnote">Not confirmed. Old password kept, nothing lost.</span>';
         btn.disabled = false;
       }
     };
@@ -1188,7 +1196,7 @@ async function realRotate(acct, card, tabId, host) {
   } else if (!res.ok && (res.stage === 'locate' || res.stage === 'notfound')) {
     // The page you're on isn't the change-password form (e.g. you're on the site's home
     // page). Instead of a dead-end, open the site's REAL change-password page in the
-    // background and rotate there — works on any site that supports the
+    // background and rotate there, works on any site that supports the
     // /.well-known/change-password standard or one you've taught. This is what makes
     // "Rotate" work from anywhere on a site, not only when you're already on the form.
     if (trustedChangeUrl(acct)) {
@@ -1215,7 +1223,7 @@ async function realRotate(acct, card, tabId, host) {
     setTimeout(renderVault, 1700);
   } else {
     if (res && res.stage) await learnFailure(host, res.stage);
-    status.innerHTML = `<span class="breachnote">${esc(res.message || 'Not confirmed.')} Old password kept — nothing lost.</span>`;
+    status.innerHTML = `<span class="breachnote">${esc(res.message || 'Not confirmed.')} Old password kept, nothing lost.</span>`;
     btn.disabled = false;
   }
 }
@@ -1260,7 +1268,7 @@ async function cacheAuthIfSynced(masterPassword) {
   } catch (_) { /* non-fatal */ }
 }
 
-// Rekey's hosted sync server. Normal users never see or type a URL — this is used by
+// Rekey's hosted sync server. Normal users never see or type a URL, this is used by
 // default. Self-hosters can override it under "Use my own server (advanced)".
 const DEFAULT_SYNC_URL = 'https://rekey-sync.mccomas0.workers.dev';
 
@@ -1269,7 +1277,7 @@ async function renderSyncPanel() {
   const cfg = await getSyncCfg();
   if (cfg && cfg.email) {
     panel.innerHTML = `
-      <div class="ssoguide">☁ Synced as <b>${esc(cfg.email)}</b>. Your vault is end-to-end encrypted — the server can't read it.${cfg.lastSyncAt ? '<br>Last sync: ' + esc(fmt(cfg.lastSyncAt)) : ''}</div>
+      <div class="ssoguide">☁ Synced as <b>${esc(cfg.email)}</b>. Your vault is end-to-end encrypted, the server can't read it.${cfg.lastSyncAt ? '<br>Last sync: ' + esc(fmt(cfg.lastSyncAt)) : ''}</div>
       <div class="rowbtns">
         <button id="syncNowBtn" class="btn">Sync now</button>
         <button id="syncOutBtn" class="btn ghost">Sign out of sync</button>
@@ -1279,7 +1287,7 @@ async function renderSyncPanel() {
     $('syncOutBtn').onclick = signOutSync;
   } else {
     panel.innerHTML = `
-      <div class="ssoguide">Sync your encrypted vault across devices. Nothing readable ever leaves your machine — the server only holds <b>ciphertext</b>. <b>If you lose BOTH your master password and your recovery key, your data can't be recovered.</b></div>
+      <div class="ssoguide">Sync your encrypted vault across devices. Nothing readable ever leaves your machine, the server only holds <b>ciphertext</b>. <b>If you lose BOTH your master password and your recovery key, your data can't be recovered.</b></div>
       <input id="syncEmail" placeholder="Your email" autocomplete="off" />
       <input id="syncPw" type="password" placeholder="Confirm your master password" autocomplete="off" />
       <label style="display:flex;gap:8px;font-size:12px;color:var(--muted);margin:4px 0"><input type="checkbox" id="syncAck" style="flex:none;width:auto"> I understand losing my master password AND recovery key means my data is unrecoverable.</label>
@@ -1316,7 +1324,7 @@ async function enableSync() {
   const ah = await deriveAuthHash(pw, email);
   const blob = await encryptJSON(key, vault);
   const r = await syncApi(url, '/signup', { email, authHash: ah, blob, meta });
-  if (r.status === 409) { st.textContent = 'An account with that email already exists — use “Restore from sync” instead.'; return; }
+  if (r.status === 409) { st.textContent = 'An account with that email already exists, use “Restore from sync” instead.'; return; }
   if (r.status !== 200 || !r.ok) { st.textContent = r.error || ('Couldn’t create the account (status ' + r.status + ').'); return; }
   await session.set('ah', ah);
   await setSyncCfg({ url, email, version: r.version, lastSyncAt: new Date().toISOString() });
@@ -1360,11 +1368,11 @@ async function syncNow() {
   const ah = await session.get('ah');
   if (!ah) { st.textContent = 'Lock and unlock with your master password, then sync.'; return; }
   st.textContent = 'Syncing…';
-  // Routine sync pushes only the vault blob — NOT meta. The server's meta (salts + key wraps)
+  // Routine sync pushes only the vault blob, NOT meta. The server's meta (salts + key wraps)
   // is authoritative and only changes on a master-password change (via /change-auth). Sending
   // stale local meta here could clobber a newer master password set on another device.
   const pull = await syncApi(cfg.url, '/pull', { email: cfg.email, authHash: ah });
-  if (pull.status === 401) { st.textContent = 'Auth failed — re-unlock with your master password.'; return; }
+  if (pull.status === 401) { st.textContent = 'Auth failed, re-unlock with your master password.'; return; }
   if (pull.status !== 200 || !pull.blob) { st.textContent = pull.error || ('Sync failed (status ' + pull.status + ').'); return; }
   try { vault = mergeVaults(vault, await decryptJSON(key, pull.blob)); } catch (_) { st.textContent = 'Could not read the server copy (key mismatch).'; return; }
   await saveVault();
@@ -1374,7 +1382,7 @@ async function syncNow() {
     await saveVault();
     push = await syncApi(cfg.url, '/push', { email: cfg.email, authHash: ah, blob: await encryptJSON(key, vault), baseVersion: push.version });
   }
-  if (push.status !== 200 || !push.ok) { st.textContent = push.error || 'Push failed — try again.'; return; }
+  if (push.status !== 200 || !push.ok) { st.textContent = push.error || 'Push failed, try again.'; return; }
   await setSyncCfg({ ...cfg, version: push.version, lastSyncAt: new Date().toISOString() });
   renderVault();
   st.innerHTML = '<span class="ok">✓ Synced.</span>';

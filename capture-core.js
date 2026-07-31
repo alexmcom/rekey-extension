@@ -171,10 +171,36 @@ function docHasLayout(doc) {
 }
 
 // Does this form's own button clearly say "create account / sign up / register" (and not login)?
+// Modern signup modals often fail that test, their submit button says something neutral like
+// "Continue with Email" and the only wording that identifies the form ("Create an account",
+// "Already have an account? Log in") lives just outside the <form>. So when the button is
+// uninformative, read the text of the smallest container around the form.
 function formLooksLikeSignup(form) {
   const t = [...form.querySelectorAll('button, input[type="submit"], input[type="button"]')]
     .map((b) => ((b.textContent || '') + ' ' + (b.value || ''))).join(' ').toLowerCase();
-  return /sign[\s-]?up|create\s+account|register|\bjoin\b/.test(t) && !/sign[\s-]?in|log[\s-]?in/.test(t);
+  if (/sign[\s-]?up|create\s+account|register|\bjoin\b/.test(t) && !/sign[\s-]?in|log[\s-]?in/.test(t)) return true;
+  const SWITCH_TO_LOGIN_RE = /already\s+(?:have|got)\s+an?\s+account|already\s+(?:registered|a\s+member|signed\s+up)/i;
+  return nearbyTexts(form).some((t) => SWITCH_TO_LOGIN_RE.test(t));
+}
+
+// The text of each container around `el`, innermost first. Only used to look for the very
+// specific "Already have an account?" switch line, so a few levels out is safe. Stops once a
+// container is big enough to be the page shell, whose header nearly always carries a "Sign up"
+// link that would otherwise make every login page look like a signup.
+function nearbyTexts(el) {
+  const out = [];
+  try {
+    const doc = el && el.ownerDocument;
+    const body = doc && doc.body;
+    let n = el;
+    for (let i = 0; i < 6 && n && n !== body && n.tagName !== 'HTML'; i++) {
+      const t = String(n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t.length > 1500) break;
+      if (t.length >= 12) out.push(t);
+      n = n.parentElement;
+    }
+  } catch (_) { /* detached node */ }
+  return out;
 }
 
 // Is a LOGIN form still on screen? Used to fail closed after a login navigates: if we submitted
@@ -190,8 +216,14 @@ function formLooksLikeSignup(form) {
 export function stillShowingLoginForm(doc) {
   doc = doc || (typeof document !== 'undefined' ? document : null);
   if (!doc) return false;
+  // Cheap selector first. Reading a layout metric (offsetHeight/offsetParent) forces the browser
+  // to flush layout, which on a page with pending web fonts also forces those to be decoded —
+  // any failure there is then logged against OUR stack frame even though the asset is the site's.
+  // No password field on the page means no login form, so there is nothing to measure.
+  const all = [...doc.querySelectorAll('input[type="password"]')];
+  if (!all.length) return false;
   const hasLayout = docHasLayout(doc);
-  const pws = [...doc.querySelectorAll('input[type="password"]')].filter((p) => visibleInput(p, hasLayout));
+  const pws = all.filter((p) => visibleInput(p, hasLayout));
   if (!pws.length) return false;
   return pws.some((pw) => {
     const form = (pw.closest && pw.closest('form')) || null;
@@ -229,16 +261,120 @@ export function classifyOutcome(doc, url) {
   return 'pending';
 }
 
-// Attach the submit listener. `send` gets {host, username, password} for each login.
+// ── Submit-less logins ────────────────────────────────────────────────────────
+// A native `submit` event is NOT how most modern sites log you in. They hang a click
+// handler on the button, call preventDefault (or never use a <form> at all), post the
+// credentials with fetch/XHR, then reload or redirect. Rekey used to listen for `submit`
+// only, so on those sites it captured NOTHING: the user got the "Save this login?" card,
+// accepted it, signed in, and nothing was ever saved. The shape that breaks it is common,
+// a form with no action (or no <form> at all) whose button handler does the work.
+// So we also treat a click on a login button, and Enter in a password box, as a login
+// attempt. This only ever BUFFERS a candidate: the existing outcome checks still decide
+// whether it's ever stored, so a rejected password still can't be saved.
+
+// Buttons that sit next to a password field but are not "log me in".
+const NOT_SUBMIT_RE = /show|hide|reveal|toggle|forgot|reset|cancel|close|dismiss|remember|back|help|search|menu|language/i;
+// Words that mark a button as the one that submits the credentials.
+const SUBMITTY_RE = /log[\s-]?in|sign[\s-]?in|log[\s-]?on|continue|next|submit|enter|go\b|access|proceed|connexion|se connecter|iniciar sesi|entrar|anmelden|accedi|войти|ログイン|로그인|登录|登入/i;
+
+// Walk up from the clicked node to the button-ish element it belongs to, and decide
+// whether that button is the login submit. Returns the element, or null.
+function submitControlFor(target) {
+  for (let n = target; n && n.nodeType === 1; n = n.parentElement) {
+    const tag = n.tagName;
+    const type = String((n.getAttribute && n.getAttribute('type')) || n.type || '').toLowerCase();
+    const isBtn = tag === 'BUTTON'
+      || (tag === 'INPUT' && /^(submit|button|image)$/.test(type))
+      || (n.getAttribute && n.getAttribute('role') === 'button');
+    if (!isBtn) continue;
+    const label = ((n.textContent || '') + ' ' + (n.value || '') + ' ' + ((n.getAttribute && n.getAttribute('aria-label')) || '')).trim();
+    if (NOT_SUBMIT_RE.test(label)) return null;         // a "show password" / "forgot?" control
+    if (type === 'submit') return n;                    // native submit control
+    const hint = label + ' ' + String((n.className && n.className.baseVal) || n.className || '');
+    if (SUBMITTY_RE.test(hint)) return n;               // "Log in" / js-login-submit / etc.
+    return null;                                        // some other button
+  }
+  return null;
+}
+
+// The smallest container around a form-less password field that also holds an identifier
+// field. Keeps username-guessing off the rest of the page (site search boxes, newsletter
+// inputs) when an SPA login has no <form> at all.
+function nearestScope(pw, doc) {
+  const ID_SEL = 'input[type="email"], input[autocomplete~="username"], input[autocomplete~="email"], input[type="text"], input:not([type])';
+  let n = pw.parentElement, hops = 0;
+  while (n && hops++ < 6) {
+    if (n.querySelector && n.querySelector(ID_SEL)) return n;
+    n = n.parentElement;
+  }
+  return doc;
+}
+
+// Build a credential from a filled password field, whether or not it lives in a <form>.
+// Returns null for change/create-password forms (the rotation flow owns those).
+export function extractLoginNear(pw, doc) {
+  if (!pw || !pw.value) return null;
+  doc = doc || pw.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  const form = pw.form || (pw.closest && pw.closest('form'));
+  if (form) {
+    if (looksLikeChangePassword(form)) return null;
+    return extractLogin(form);
+  }
+  if (!doc) return null;
+  const pws = [...doc.querySelectorAll('input[type="password"]')];
+  if (pws.filter((p) => p.value).length >= 2) return null;                              // set + confirm
+  if (pws.some((p) => p.getAttribute('autocomplete') === 'new-password')) return null;  // create form
+  return extractLogin(nearestScope(pw, doc));
+}
+
+// Did this click land on a login button, with a password already typed in? If so, return
+// the credential it is about to send. Exported so it can be unit-tested directly.
+export function credentialsForSubmitClick(doc, target) {
+  doc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!doc || !target) return null;
+  const btn = submitControlFor(target);
+  if (!btn) return null;
+  const form = btn.form || (btn.closest && btn.closest('form'));
+  const filled = (root) => [...root.querySelectorAll('input[type="password"]')].filter((p) => p.value);
+  const pw = (form ? filled(form)[0] : null) || filled(doc)[0];
+  if (!pw) return null;
+  return extractLoginNear(pw, doc);
+}
+
+// Attach the capture listeners. `send` gets {host, username, password} for each login
+// attempt: on a real form submit, on a login-button click, and on Enter in a password
+// field. The same login often triggers two of these, so identical credentials sent within
+// a few seconds are collapsed into one.
 export function install(send) {
+  const recent = new Map();
+  const fire = (cred) => {
+    if (!cred || !cred.password) return;
+    const host = (location.hostname || '').replace(/^www\./, '');
+    const key = host + ' ' + (cred.username || '') + ' ' + cred.password;
+    const now = Date.now();
+    if (now - (recent.get(key) || 0) < 3000) return;
+    recent.set(key, now);
+    if (recent.size > 20) recent.clear();
+    send({ host, username: cred.username, password: cred.password });
+  };
+
   document.addEventListener('submit', (e) => {
     const f = e.target;
     if (!f || f.tagName !== 'FORM') return;
     if (looksLikeChangePassword(f)) return;
-    const cred = extractLogin(f);
-    if (cred && cred.password) {
-      const host = (location.hostname || '').replace(/^www\./, '');
-      send({ host, username: cred.username, password: cred.password });
-    }
+    fire(extractLogin(f));
+  }, true);
+
+  // JS-driven logins that never fire `submit`.
+  document.addEventListener('click', (e) => {
+    try { fire(credentialsForSubmitClick(document, e.target)); } catch (_) { /* never break the page */ }
+  }, true);
+
+  // Enter in the password box submits on most of those same sites.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const t = e.target;
+    if (!t || t.tagName !== 'INPUT' || String(t.type).toLowerCase() !== 'password' || !t.value) return;
+    try { fire(extractLoginNear(t, document)); } catch (_) { /* never break the page */ }
   }, true);
 }

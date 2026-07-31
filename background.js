@@ -1,6 +1,6 @@
 // Rekey service worker (module).
-// Buffers passively-captured logins from the content script and — because the session
-// key IS the vault key this session — can also save a captured login straight into the
+// Buffers passively-captured logins from the content script and, because the session
+// key IS the vault key this session, can also save a captured login straight into the
 // vault when the user clicks "Save login" on the on-page prompt (no popup needed).
 // Captures are ENCRYPTED with the session key before being held in session storage, so
 // no plaintext password is ever written to disk. If the vault is locked, captures drop.
@@ -17,7 +17,7 @@ const sessGet = (k) => new Promise((r) => chrome.storage.session.get(k, (o) => r
 const sessSet = (k, v) => new Promise((r) => chrome.storage.session.set({ [k]: v }, r));
 
 // Lock badge on the toolbar icon: a 🔒 whenever the vault is locked, cleared when unlocked.
-// A passive, always-visible reminder so people notice they need to unlock before autofill —
+// A passive, always-visible reminder so people notice they need to unlock before autofill -
 // the popup sets it on unlock/lock; the background sets it here on AUTO-lock.
 function setLockBadge(locked) {
   try {
@@ -43,8 +43,8 @@ async function sessionKey() {
   return sk;
 }
 
-// Refresh the idle clock on GENUINE user activity — a successful sign-in we captured, or an
-// explicit "Generate & fill" — so an actively-used vault doesn't auto-lock out from under the
+// Refresh the idle clock on GENUINE user activity, a successful sign-in we captured, or an
+// explicit "Generate & fill", so an actively-used vault doesn't auto-lock out from under the
 // user mid-session (the F10 complaint: it locked too eagerly, so people ended up signed in
 // while locked and nothing got captured). Passive page-load reads (status/lookup) deliberately
 // do NOT call this. Never un-expires a vault that's already locked.
@@ -57,7 +57,7 @@ async function touchSession() {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg) return undefined;
 
-  // Lightweight lock-state check (no vault touched) — lets the content script proactively
+  // Lightweight lock-state check (no vault touched), lets the content script proactively
   // prompt "unlock first" on a page where Rekey could help, before the user tries an action.
   if (msg.type === 'rekey_status') {
     sessionKey().then((sk) => sendResponse({ unlocked: !!sk })).catch(() => sendResponse({ unlocked: false }));
@@ -162,7 +162,24 @@ async function armSave(rawHost) {
   await sessSet('armedSaves', cur);
 }
 
-// Only accounts with a real, fillable password for a domain that matches the page —
+// Remember a freshly generated signup password (encrypted, session-scoped) so the follow-up
+// login/reset page for the SAME site can autofill it. Many signups redirect you to a separate
+// login screen where you'd otherwise have no way to retrieve the password you just generated,
+// which dead-ends the whole flow. No plaintext at rest (encrypted with the session key), and no
+// explicit cleanup needed: once the account is actually saved, lookupLogin returns the saved
+// account first, and any leftover pending entry expires (30 min) and is never surfaced again.
+async function stashPendingSignup(key, rawHost, password) {
+  const host = (rawHost || '').replace(/^www\./, '').toLowerCase();
+  if (!host || !password) return;
+  let arr = [];
+  try { const b = await sessGet('pendingSignups'); if (b) arr = await decryptJSON(key, b); } catch (_) { arr = []; }
+  arr = (Array.isArray(arr) ? arr : []).filter((p) => p && p.host !== host); // freshest wins per host
+  arr.push({ host, password, ts: Date.now() });
+  while (arr.length > 10) arr.shift();
+  await sessSet('pendingSignups', await encryptJSON(key, arr));
+}
+
+// Only accounts with a real, fillable password for a domain that matches the page -
 // never SSO/passkey, and never a different site (anti-phishing).
 function fillableAccount(a, host) {
   const t = a.authType;
@@ -187,9 +204,21 @@ async function lookupLogin(rawHost, referrer) {
   // "save this login" offer, letting the user's correct password get captured on next success.
   const acct = vault.accounts.find((a) => fillableAccount(a, host) && isOfferable(a));
   if (acct) return { found: true, unlocked: true, username: acct.username || '', secret: acct.secret };
+  // A password we generated during a signup on THIS host but haven't saved yet (no confirmed
+  // login). Offer it so the follow-up login/reset page can autofill it and you can actually sign
+  // in, that successful sign-in is what commits it to the vault (via the armed-save path).
+  try {
+    const b = await sessGet('pendingSignups');
+    if (b) {
+      const arr = await decryptJSON(key, b);
+      const h = (host || '').replace(/^www\./, '').toLowerCase();
+      const ps = Array.isArray(arr) && arr.find((p) => p && p.host === h && Date.now() - (p.ts || 0) < 30 * 60 * 1000);
+      if (ps) return { found: true, unlocked: true, username: '', secret: ps.password };
+    }
+  } catch (_) { /* no usable pending signup */ }
   // No direct match. If the referrer that sent us here points at a saved account's domain, this
   // is likely that account's auth/sign-in page (e.g. app.com → auth.provider.com). SUGGEST a
-  // link the user must confirm — never auto-link. No secret is sent until they confirm.
+  // link the user must confirm, never auto-link. No secret is sent until they confirm.
   const cand = linkCandidate(vault.accounts, host, referrer, hostMatchesSite);
   if (cand) return { found: false, unlocked: true, link: { accountId: cand.id, site: cand.site, username: cand.username || '' } };
   return { found: false, unlocked: true }; // unlocked but nothing offerable saved for this site yet
@@ -216,8 +245,19 @@ async function fillNew(rawHost) {
   }
   // New site → this is likely a SIGNUP. Give a strong password to fill, but DON'T save yet:
   // the content script commits it (rekey_save_signup) only after the signup is submitted and
-  // goes through — so merely filling a form (or a signup modal that popped up) never creates
+  // goes through, so merely filling a form (or a signup modal that popped up) never creates
   // a phantom account for a site you didn't actually register on.
+  //
+  // Also ARM this host: many signups (especially SPA/Next.js sites) submit via JS with no native
+  // form 'submit' event and then redirect straight to a login page, so the content-script
+  // rekey_save_signup path can miss and the freshly generated password would be lost. Arming
+  // means the user's first real sign-in here, the confirmed login that carries this password -
+  // gets auto-saved by applyConfirmedLogin, even across that redirect. Still no phantom account,
+  // because nothing is saved until a login actually succeeds.
+  try { await armSave(host); } catch (_) { /* arming is best-effort */ }
+  // Persist the generated password so the follow-up login/reset page can autofill it (see
+  // stashPendingSignup), otherwise a redirect after signup strands you with no way to retrieve it.
+  try { await stashPendingSignup(key, host, password); } catch (_) { /* best-effort */ }
   return { ok: true, password, saved: false };
 }
 
@@ -242,7 +282,7 @@ async function saveSignup(msg) {
   return true;
 }
 
-// Encrypt + hold a capture in session storage. Returns { unlocked, dupe } — dupe is true
+// Encrypt + hold a capture in session storage. Returns { unlocked, dupe }, dupe is true
 // when this login is already saved, so the content script can skip the "Save?" prompt.
 async function bufferCapture(msg) {
   try {
@@ -259,7 +299,7 @@ async function bufferCapture(msg) {
         // A CONFIRMED (non-tentative) capture proves msg.password just worked → apply it to the
         // vault now (reconcile a pending rotation, heal a suspect/stale password, or auto-save an
         // armed site). A TENTATIVE pre-navigation capture is left buffered: confirmRecentCaptures()
-        // promotes it once the destination page loads without a login error — so a login that
+        // promotes it once the destination page loads without a login error, so a login that
         // REDIRECTS on success (e.g. auth.webconnex.com → /products) still auto-saves.
         if (!msg.tentative) {
           const changed = await applyConfirmedLogin(vault, { host: msg.host, username: msg.username, password: msg.password });
@@ -307,7 +347,7 @@ async function applyConfirmedLogin(vault, cred) {
       const healed = adoptWorkingSecret(vault.accounts[idx], cred.password);
       if (healed !== vault.accounts[idx]) { vault.accounts[idx] = healed; return true; }
     }
-    return false; // existing account already correct — nothing to do, and never auto-save a dupe
+    return false; // existing account already correct, nothing to do, and never auto-save a dupe
   }
   const armed = (await sessGet('armedSaves')) || [];
   if (armed.includes(host)) {
@@ -352,7 +392,7 @@ async function confirmRecentCaptures() {
 // Deduped by site|username so it can't create a duplicate the popup would also offer.
 async function saveCapture(msg) {
   const sk = await sessionKey();
-  if (!sk) return false; // locked — can't touch the vault
+  if (!sk) return false; // locked, can't touch the vault
   const key = await importKeyB64(sk);
   const blob = await local.get('vault');
   if (!blob) return false;
@@ -371,7 +411,7 @@ async function saveCapture(msg) {
   return true;
 }
 
-// Drop recently-buffered captures for a host (last ~25s) — used when a page loads
+// Drop recently-buffered captures for a host (last ~25s), used when a page loads
 // showing a login error, meaning a login that just navigated here actually failed.
 async function forgetRecent(rawHost) {
   const sk = await sessionKey();
@@ -412,7 +452,7 @@ async function markSuspectIfRecentlyFilled(rawHost) {
   const hit = cur.find((e) => e.host === host && now - (e.ts || 0) < 30000);
   if (!hit) return;
   const sk = await sessionKey();
-  if (!sk) return; // locked — can't touch the vault
+  if (!sk) return; // locked, can't touch the vault
   const key = await importKeyB64(sk);
   const blob = await local.get('vault');
   if (!blob) return;
