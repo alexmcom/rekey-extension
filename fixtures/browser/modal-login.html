@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- The goodlifefitness.com shape end to end: the login form does not exist until the user opens
+     the modal, the fields carry no name/id/autocomplete, and the button handler posts the
+     credentials itself so no native submit event ever fires. -->
+<html><head><meta charset="utf-8"><title>Modal login</title></head>
+<body>
+<header><button id="open">LOG IN</button></header>
+<div id="modal" style="display:none">
+  <form class="c-form" name="login-form" method="get">
+    <input type="email" placeholder="Enter email address">
+    <input type="password" placeholder="Enter password">
+    <a href="/forgot">Forgot password</a>
+    <button type="submit" class="js-login-submit">Log in</button>
+  </form>
+</div>
+<script>
+  window.__probe = { posted: null, nativeSubmits: 0 };
+  document.getElementById('open').addEventListener('click', () => {
+    document.getElementById('modal').style.display = 'block';
+  });
+  document.querySelector('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    window.__probe.nativeSubmits++;
+  });
+  // The real handler: a click listener that posts and never lets the form submit natively.
+  document.querySelector('.js-login-submit').addEventListener('click', (e) => {
+    e.preventDefault();
+    const [email, pass] = document.querySelectorAll('#modal input');
+    window.__probe.posted = { user: email.value, pass: pass.value };
+  });
+</script>
+</body></html>
