@@ -121,7 +121,7 @@
   <main id="gate">
     <div id="setupView" class="hidden">
       <div style="background:var(--ink2);border:1px solid var(--line);border-radius:10px;padding:11px 12px;margin-bottom:12px;font-size:12.5px;line-height:1.5;color:#c4ccdb">
-        <b style="color:var(--paper)">Rekey finds passwords caught in data breaches and changes them for you</b> — keeping the old one working until the new one is confirmed. It's not just another vault: it fixes the passwords that put you at risk.
+        <b style="color:var(--paper)">Rekey finds passwords caught in data breaches and walks you through fixing each one</b>, keeping the old one working until the new one is confirmed. It's not just another vault: it fixes the passwords that put you at risk.
       </div>
       <label for="mp1">Create a master password</label>
       <input id="mp1" type="password" autocomplete="new-password" placeholder="Choose a strong master password" />
@@ -183,6 +183,9 @@
       <div id="toolbar" class="toolbar">
         <button id="scanBtn" class="btn ghost">Scan for breaches</button>
         <button id="addToggle" class="btn">+ Add account</button>
+      </div>
+      <div class="toolbar">
+        <button id="openVaultBtn" class="btn ghost" style="flex:1">⛶ Open full vault</button>
       </div>
       <div id="settingsToggleRow" class="toolbar">
         <button id="settingsToggle" class="btn ghost" style="flex:1">⚙ Settings &amp; backup ▾</button>

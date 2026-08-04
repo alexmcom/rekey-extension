@@ -27,6 +27,11 @@ RUNNING IT
 The script serves this directory itself; nothing else needs to be running.
 """
 
+import sys
+# Chrome refuses to load an unpacked extension containing a directory starting with
+# "_", so this must never leave a __pycache__ beside the manifest.
+sys.dont_write_bytecode = True
+
 import asyncio, functools, http.server, socketserver, threading, os, sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -182,7 +187,24 @@ async def main():
             check("prompt: the confirmation survives long enough to read",
                   kept["stillThere"] is True and "✓" in kept["text"], kept)
 
-            # 6. Enter in the password box is a submit on these same sites.
+            # 6. Signing up with your OWN password (the monster.com report). The user ignores the
+            #    generate card and types their own, so the only thing that can save the account is
+            #    the generic capture, which used to skip password+confirm as a change form.
+            await pg.goto(f"{BASE}/fixtures/browser/signup-own-password.html")
+            await pg.evaluate(CAPTURE_INSTALL)
+            await pg.fill("input[type=email]", "alex@example.com")
+            await pg.fill("input[name=password]", "MyOwnP4ss!")
+            await pg.fill("input[name=confirmPassword]", "MyOwnP4ss!")
+            await pg.click("#signup button")
+            await pg.wait_for_timeout(200)
+            created = await pg.evaluate("window.__probe.created")
+            captured = await pg.evaluate("window.__captured")
+            check("signup: the site created the account", created and created.get("pass") == "MyOwnP4ss!", created)
+            check("signup: a self-typed password is captured", len(captured) >= 1 and captured[0]["password"] == "MyOwnP4ss!", captured)
+            check("signup: the email is captured as the username",
+                  bool(captured) and captured[0]["username"] == "alex@example.com", captured)
+
+            # 7. Enter in the password box is a submit on these same sites.
             await pg.goto(f"{BASE}/fixtures/browser/modal-login.html")
             await pg.evaluate(CAPTURE_INSTALL)
             await pg.click("#open")

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Rekey Vault</title>
+<style>
+  :root{
+    --ink:#161022; --ink2:#241a36; --ink3:#1c1430; --line:#372a4d; --muted:#a99cc2;
+    --pink:#d4438d; --violet:#9a7fd0; --paper:#f6f1fb;
+    --ok:#43c98a; --warn:#f0b64a; --danger:#ff6b70;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;height:100%}
+  body{
+    background:var(--ink); color:var(--paper);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    font-size:14px; line-height:1.45;
+  }
+  /* soft crystal glow, matches the popup */
+  body::before{
+    content:''; position:fixed; inset:0; pointer-events:none; z-index:0;
+    background:
+      radial-gradient(680px 380px at 12% -8%, rgba(154,127,208,.20), transparent 60%),
+      radial-gradient(560px 320px at 92% 4%, rgba(212,67,141,.14), transparent 62%);
+  }
+  .wrap{position:relative; z-index:1; max-width:1400px; margin:0 auto; padding:0 28px 64px}
+  .hidden{display:none !important}
+
+  /* ---------- header ---------- */
+  header{display:flex; align-items:center; gap:14px; padding:22px 0 18px}
+  .wordmark{font-family:Georgia,'Times New Roman',serif; font-style:italic; font-size:27px; letter-spacing:.2px}
+  .badge{font-size:10px; letter-spacing:.09em; text-transform:uppercase; color:var(--pink);
+    border:1px solid rgba(212,67,141,.42); border-radius:999px; padding:3px 9px}
+  .spacer{flex:1}
+  .count{color:var(--muted); font-size:12.5px}
+
+  /* ---------- buttons ---------- */
+  .btn{background:var(--ink2); color:var(--paper); border:1px solid var(--line); border-radius:9px;
+    padding:8px 13px; font-size:13px; cursor:pointer; font-family:inherit; white-space:nowrap}
+  .btn:hover{border-color:var(--violet)}
+  .btn.primary{background:var(--pink); border-color:var(--pink); font-weight:600}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.sm{padding:5px 9px; font-size:12px}
+  .btn.danger:hover{border-color:var(--danger); color:var(--danger)}
+  .btn:disabled{opacity:.45; cursor:default}
+  .btn:disabled:hover{border-color:var(--line)}
+
+  /* ---------- stat chips ---------- */
+  .stats{display:flex; gap:9px; flex-wrap:wrap; margin-bottom:16px}
+  .chip{background:var(--ink2); border:1px solid var(--line); border-radius:999px;
+    padding:7px 15px; cursor:pointer; font-size:12.5px; display:flex; align-items:center; gap:8px;
+    font-family:inherit; color:var(--paper)}
+  .chip:hover{border-color:var(--violet)}
+  .chip[aria-pressed="true"]{border-color:var(--pink); background:rgba(212,67,141,.13)}
+  .chip .n{font-weight:700; font-size:14px}
+  .chip.risk .n{color:var(--danger)}
+  .chip.warnc .n{color:var(--warn)}
+
+  /* ---------- toolbar ---------- */
+  .toolbar{display:flex; gap:10px; align-items:center; margin-bottom:14px; flex-wrap:wrap}
+  .search{flex:1; min-width:230px; position:relative}
+  .search input{
+    width:100%; background:var(--ink2); border:1px solid var(--line); border-radius:9px;
+    color:var(--paper); padding:9px 12px 9px 34px; font-size:13.5px; font-family:inherit}
+  .search input:focus{outline:none; border-color:var(--violet)}
+  .search svg{position:absolute; left:11px; top:50%; transform:translateY(-50%); opacity:.5}
+
+  /* ---------- bulk bar ---------- */
+  .bulk{display:flex; align-items:center; gap:10px; background:rgba(212,67,141,.11);
+    border:1px solid rgba(212,67,141,.34); border-radius:10px; padding:9px 14px; margin-bottom:12px}
+  .bulk .lbl{font-size:13px; font-weight:600}
+
+  /* ---------- table ---------- */
+  .tablewrap{border:1px solid var(--line); border-radius:12px; overflow:hidden; background:rgba(36,26,54,.42)}
+  table{width:100%; border-collapse:collapse}
+  thead th{
+    background:var(--ink3); text-align:left; font-size:11px; letter-spacing:.07em; text-transform:uppercase;
+    color:var(--muted); font-weight:600; padding:11px 13px; border-bottom:1px solid var(--line);
+    white-space:nowrap; user-select:none}
+  thead th.sortable{cursor:pointer}
+  thead th.sortable:hover{color:var(--paper)}
+  th .arrow{opacity:.4; font-size:9px; margin-left:3px}
+  th[aria-sort] .arrow{opacity:1; color:var(--pink)}
+  tbody td{padding:11px 13px; border-bottom:1px solid rgba(55,42,77,.62); vertical-align:middle}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:hover{background:rgba(154,127,208,.07)}
+  tbody tr.sel{background:rgba(212,67,141,.09)}
+  .ckcol{width:38px; text-align:center}
+  input[type=checkbox]{accent-color:var(--pink); width:15px; height:15px; cursor:pointer}
+
+  .site{display:flex; align-items:center; gap:10px; min-width:0}
+  .mono-av{width:26px; height:26px; border-radius:7px; flex:none; display:grid; place-items:center;
+    font-size:12.5px; font-weight:700; color:#fff}
+  .sitename{font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .user{color:var(--muted); font-size:13px; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; max-width:210px; display:block}
+
+  .pw{display:flex; align-items:center; gap:7px}
+  .pwtext{font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px;
+    letter-spacing:.5px; min-width:132px; color:var(--muted)}
+  .pwtext.shown{color:var(--paper); letter-spacing:0; user-select:all}
+  .icobtn{background:none; border:none; color:var(--muted); cursor:pointer; padding:3px;
+    border-radius:5px; font-size:13px; line-height:1; font-family:inherit}
+  .icobtn:hover{color:var(--paper); background:rgba(154,127,208,.16)}
+
+  .bar{width:62px; height:5px; border-radius:3px; background:rgba(255,255,255,.11); overflow:hidden}
+  .bar i{display:block; height:100%; border-radius:3px}
+  .slab{font-size:11.5px; color:var(--muted); margin-top:3px; display:block}
+
+  .tag{display:inline-block; font-size:11px; padding:3px 8px; border-radius:999px;
+    border:1px solid; white-space:nowrap; margin-right:4px}
+  .t-breach{color:var(--danger); border-color:rgba(255,107,112,.44); background:rgba(255,107,112,.11)}
+  .t-reuse{color:var(--warn); border-color:rgba(240,182,74,.42); background:rgba(240,182,74,.10)}
+  .t-weak{color:var(--warn); border-color:rgba(240,182,74,.42)}
+  .t-ok{color:var(--ok); border-color:rgba(67,201,138,.40)}
+  .t-sso{color:var(--violet); border-color:rgba(154,127,208,.44)}
+  .t-susp{color:var(--danger); border-color:rgba(255,107,112,.44)}
+  .t-stale{color:var(--muted); border-color:var(--line)}
+  .age{color:var(--muted); font-size:12.5px; white-space:nowrap}
+  .rowacts{display:flex; gap:5px; justify-content:flex-end}
+
+  .empty{text-align:center; padding:64px 20px; color:var(--muted)}
+  .empty h2{color:var(--paper); font-size:17px; margin:0 0 7px}
+
+  /* ---------- lock overlay ---------- */
+  #lockOverlay{position:fixed; inset:0; z-index:50; background:var(--ink);
+    display:grid; place-items:center; text-align:center; padding:24px}
+  .lockcard{max-width:352px; width:100%}
+  .lockcard h2{font-size:18px; margin:16px 0 6px}
+  .lockcard p{color:var(--muted); font-size:13.5px; margin:0 0 18px}
+  .lockcard input{width:100%; background:var(--ink2); border:1px solid var(--line); border-radius:9px;
+    color:var(--paper); padding:11px 13px; font-size:14px; margin-bottom:10px; font-family:inherit}
+  .lockcard input:focus{outline:none; border-color:var(--violet)}
+  .err{color:var(--danger); font-size:12.5px; min-height:17px; margin-top:8px}
+  .toast{position:fixed; bottom:22px; left:50%; transform:translateX(-50%); z-index:60;
+    background:var(--ink2); border:1px solid var(--violet); border-radius:9px;
+    padding:10px 17px; font-size:13px; box-shadow:0 8px 26px rgba(0,0,0,.44)}
+</style>
+</head>
+<body>
+
+<!-- Everything below the overlay is only built after a successful unlock. -->
+<div id="lockOverlay">
+  <div class="lockcard">
+    <div class="wordmark">Rekey</div>
+    <h2 id="lockTitle">Vault locked</h2>
+    <p id="lockSub">Enter your master password to view your accounts.</p>
+    <input id="mp" type="password" placeholder="Master password" autocomplete="current-password" />
+    <button id="unlockBtn" class="btn primary" style="width:100%">Unlock</button>
+    <div class="err" id="lockErr"></div>
+  </div>
+</div>
+
+<div class="wrap hidden" id="app">
+  <header>
+    <span class="wordmark">Rekey</span>
+    <span class="badge">Vault</span>
+    <span class="spacer"></span>
+    <span class="count" id="countLbl"></span>
+    <button class="btn sm" id="lockNow">Lock</button>
+  </header>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="toolbar">
+    <div class="search">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>
+      </svg>
+      <input id="q" type="search" placeholder="Search by site or username" autocomplete="off" spellcheck="false" />
+    </div>
+    <button class="btn" id="revealAll">Reveal all</button>
+    <button class="btn" id="exportBtn">Export backup</button>
+  </div>
+
+  <div class="bulk hidden" id="bulkBar">
+    <span class="lbl" id="bulkLbl"></span>
+    <span class="spacer"></span>
+    <button class="btn sm" id="bulkChange">Open change pages</button>
+    <button class="btn sm danger" id="bulkDelete">Remove selected</button>
+    <button class="btn sm" id="bulkClear">Clear</button>
+  </div>
+
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="ckcol"><input type="checkbox" id="ckAll" aria-label="Select all" /></th>
+          <th class="sortable" data-sort="site">Site <span class="arrow">&#9650;</span></th>
+          <th class="sortable" data-sort="username">Username <span class="arrow">&#9650;</span></th>
+          <th>Password</th>
+          <th class="sortable" data-sort="strength">Strength <span class="arrow">&#9650;</span></th>
+          <th class="sortable" data-sort="status">Status <span class="arrow">&#9650;</span></th>
+          <th class="sortable" data-sort="age">Last changed <span class="arrow">&#9650;</span></th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty hidden" id="empty">
+      <h2>Nothing to show</h2>
+      <p id="emptyMsg">No accounts match this filter.</p>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="vault.js"></script>
+</body>
+</html>

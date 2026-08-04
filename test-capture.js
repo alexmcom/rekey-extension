@@ -1,7 +1,7 @@
 // Tests passive-capture detection against realistic forms (jsdom).
 // Run: node test-capture.js
 import { JSDOM } from 'jsdom';
-import { extractLogin, looksLikeChangePassword, install, detectLoginError, classifyOutcome, looksLikeAuthUrl, stillShowingLoginForm, credentialsForSubmitClick, extractLoginNear } from './capture-core.js';
+import { extractLogin, looksLikeChangePassword, install, detectLoginError, classifyOutcome, looksLikeAuthUrl, stillShowingLoginForm, credentialsForSubmitClick, extractLoginNear, looksLikeSignupPair } from './capture-core.js';
 
 let pass = 0, fail = 0;
 const ok = (l, c) => { console.log((c ? 'PASS ' : 'FAIL ') + l); c ? pass++ : fail++; };
@@ -370,10 +370,22 @@ const GOODLIFE = `<div class="c-login-block"><form class="c-form" name="login-fo
 }
 
 {
-  // A set-password form with no <form> element must not be captured as a login either.
-  setup(`<div><input type="password" value="new1"><input type="password" value="new1">
+  // Form-less pair, no current-password box: this is a signup or a reset "set your password"
+  // screen, and the password the user just committed to IS worth saving. (Changed Jul 31 with
+  // the monster.com fix; it used to be skipped, which is how self-typed signups got lost.)
+  setup(`<div><input type="email" value="me@x.com">
+    <input type="password" value="new1"><input type="password" value="new1">
     <div role="button">Continue</div></div>`);
-  ok('form-less set-password (two filled boxes) captures nothing',
+  const c = credentialsForSubmitClick(document, document.querySelector('[role="button"]'));
+  ok('form-less matching pair is captured as a signup/reset', !!c && c.password === 'new1');
+}
+
+{
+  // Form-less CHANGE form (a current-password box is present) is still never captured.
+  setup(`<div><input type="password" placeholder="Current password" value="oldpw">
+    <input type="password" placeholder="New password" value="newpw">
+    <div role="button">Continue</div></div>`);
+  ok('form-less change form (current + new) captures nothing',
     credentialsForSubmitClick(document, document.querySelector('[role="button"]')) === null);
 }
 
@@ -381,6 +393,70 @@ const GOODLIFE = `<div class="c-login-block"><form class="c-form" name="login-fo
   // An empty password box means the user hasn't typed anything yet.
   setup(`<form><input type="email" value="me@x.com"><input type="password" value=""><button type="submit">Log in</button></form>`);
   ok('clicking Log in with an empty password captures nothing', credentialsForSubmitClick(document, document.querySelector('button')) === null);
+}
+
+// ── Signing up with your OWN password (Jul 31) ────────────────────────────────
+// Alex on monster.com: Rekey offered to generate a password, he ignored the card and typed his
+// own, finished signing up, and the account was never saved. Two password fields (password +
+// confirm) also read as a change-password form, so the generic capture skipped it as well.
+{
+  setup(`<form id="f">
+    <input type="email" value="alex@example.com">
+    <input type="password" autocomplete="new-password" value="MyOwnP4ss!">
+    <input type="password" autocomplete="new-password" value="MyOwnP4ss!">
+    <button type="submit">Create account</button></form>`);
+  const f = document.getElementById('f');
+  ok('signup password + confirm is recognised as a signup pair', looksLikeSignupPair(f) === true);
+  const c = credentialsForSubmitClick(document, document.querySelector('button'));
+  ok('a self-typed signup is captured', !!c && c.password === 'MyOwnP4ss!' && c.username === 'alex@example.com');
+}
+
+{
+  // Untagged version: no autocomplete attributes, the two boxes just match.
+  setup(`<form id="f">
+    <input type="text" name="email" value="alex@example.com">
+    <input type="password" name="password" value="MyOwnP4ss!">
+    <input type="password" name="password2" value="MyOwnP4ss!">
+    <button type="submit">Sign up</button></form>`);
+  ok('untagged signup pair (matching values) is recognised', looksLikeSignupPair(document.getElementById('f')) === true);
+  ok('untagged self-typed signup is captured', !!credentialsForSubmitClick(document, document.querySelector('button')));
+}
+
+{
+  // The guard that must NOT loosen: a real change-password form.
+  setup(`<form id="f">
+    <input type="password" autocomplete="current-password" value="oldpw">
+    <input type="password" autocomplete="new-password" value="newpw">
+    <button type="submit">Update</button></form>`);
+  ok('change form (current + new) is NOT a signup pair', looksLikeSignupPair(document.getElementById('f')) === false);
+  ok('change form still captures nothing', credentialsForSubmitClick(document, document.querySelector('button')) === null);
+}
+
+{
+  // Untagged change form: "Current password" named field plus a new one, values differ.
+  setup(`<form id="f">
+    <input type="password" name="current_password" value="oldpw">
+    <input type="password" name="new_password" value="newpw">
+    <button type="submit">Change password</button></form>`);
+  ok('untagged change form is NOT a signup pair', looksLikeSignupPair(document.getElementById('f')) === false);
+}
+
+{
+  // Two new-password boxes that do not match yet (mid-typing) still count, so a submit is not lost.
+  setup(`<form id="f">
+    <input type="password" autocomplete="new-password" value="MyOwnP4ss!">
+    <input type="password" autocomplete="new-password" value="MyOwnP4s">
+    <button type="submit">Create account</button></form>`);
+  ok('both boxes marked new-password counts even if they differ', looksLikeSignupPair(document.getElementById('f')) === true);
+}
+
+{
+  // An empty pair is not a credential.
+  setup(`<form id="f">
+    <input type="password" autocomplete="new-password" value="">
+    <input type="password" autocomplete="new-password" value="">
+    <button type="submit">Create account</button></form>`);
+  ok('empty signup pair captures nothing', credentialsForSubmitClick(document, document.querySelector('button')) === null);
 }
 
 console.log('\n' + (fail === 0 ? '✅ ALL CAPTURE TESTS PASSED' : '❌ ' + fail + ' FAILED') + '  (' + pass + '/' + (pass + fail) + ')');

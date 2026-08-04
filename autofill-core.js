@@ -1,6 +1,50 @@
 // autofill-core.js — pure DOM helpers for filling forms. Loaded by the capture.js
 // content script (dynamic import) AND unit-tested in Node/jsdom. No chrome APIs here.
 
+// Walk the light DOM AND any open shadow roots beneath it.
+//
+// `document.querySelectorAll` stops at every shadow boundary, so a login rendered by web
+// components is invisible to it. That is not exotic any more: Salesforce Experience sites, most
+// Lightning and Polymer apps, and a growing share of design systems put their inputs inside
+// shadow roots. Rekey was blind to all of them, which is how a Robert Half sign-in page could sit
+// on screen with the extension showing nothing at all.
+//
+// Cost is bounded: the fast path is a plain query, the walk only happens when that comes back
+// empty, and both the depth and the number of elements inspected are capped, so a huge page
+// cannot turn a scan into a stall.
+const SHADOW_MAX_DEPTH = 8;
+const SHADOW_MAX_NODES = 20000;
+
+export function deepQueryAll(root, selector) {
+  if (!root || !root.querySelectorAll) return [];
+  const direct = [...root.querySelectorAll(selector)];
+  let budget = SHADOW_MAX_NODES;
+  const visit = (node, depth) => {
+    if (depth > SHADOW_MAX_DEPTH || budget <= 0) return;
+    let hosts;
+    try { hosts = node.querySelectorAll('*'); } catch (_) { return; }
+    budget -= hosts.length;
+    for (const el of hosts) {
+      const sr = el.shadowRoot;
+      if (!sr) continue;
+      try { direct.push(...sr.querySelectorAll(selector)); } catch (_) { /* closed or detached */ }
+      visit(sr, depth + 1);
+    }
+  };
+  visit(root, 0);
+  return direct;
+}
+
+// The scope to search for a field's siblings: its form, else its shadow root, else the document.
+// A field inside a shadow root has no `form` and no light-DOM ancestors worth searching.
+export function scopeFor(el, doc) {
+  if (!el) return doc || null;
+  if (el.form) return el.form;
+  const root = el.getRootNode ? el.getRootNode() : null;
+  if (root && root.querySelector && root !== doc) return root;
+  return doc || null;
+}
+
 // Is an input actually fillable (visible-ish, not hidden/disabled)? jsdom has no layout,
 // so we stay lenient: reject only clearly-hidden/disabled fields.
 function fillable(el) {
@@ -24,7 +68,7 @@ function formLooksLikeSignup(form) {
 export function findLoginFields(doc) {
   doc = doc || (typeof document !== 'undefined' ? document : null);
   if (!doc) return null;
-  const pws = [...doc.querySelectorAll('input[type="password"]')].filter(fillable);
+  const pws = deepQueryAll(doc, 'input[type="password"]').filter(fillable);
   if (!pws.length) return null;
   // Reject change/create forms at the FORM level, not the whole page: a single page can hold a
   // login form AND a separate register form (e.g. Hacker News, many older sites), which is still
@@ -61,7 +105,7 @@ export function findLoginFields(doc) {
 
 // Given the chosen password field, pick the username box that goes with it.
 function buildLoginFields(loginPw, doc) {
-  const scope = loginPw.form || doc;
+  const scope = scopeFor(loginPw, doc);
   // Use ~= (whitespace-token match) not = : real sites set autocomplete to token lists like
   // "username webauthn" or "email username" (e.g. Wikipedia), which an exact match would miss.
   let user = scope.querySelector('input[autocomplete~="username"], input[autocomplete~="email"], input[type="email"]');
@@ -139,7 +183,7 @@ function scopeTextsFor(pw, doc) {
 // that SUPPRESSES a saved-login fill asks for strict, and only decisive tells can silence it.
 export function signupContext(doc, pw, strict) {
   doc = doc || (typeof document !== 'undefined' ? document : null);
-  const scope = (pw && pw.form) || doc;
+  const scope = scopeFor(pw, doc);
   // Strongest signal: the field's OWN form action button — signup word present, login absent.
   let btnText = '';
   try {
@@ -187,7 +231,7 @@ function looksLikeSignup(doc, pw) {
 export function findNewPasswordFields(doc) {
   doc = doc || (typeof document !== 'undefined' ? document : null);
   if (!doc) return null;
-  const pws = [...doc.querySelectorAll('input[type="password"]')].filter(fillable);
+  const pws = deepQueryAll(doc, 'input[type="password"]').filter(fillable);
   if (!pws.length) return null;
 
   // Any current-password field (tagged OR inferred) → this is a change form → bail.

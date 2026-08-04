@@ -2,6 +2,39 @@
 // Loaded as a module by the capture.js content script (via dynamic import) AND
 // unit-tested in Node/jsdom. Uses page globals (document/location) + its args.
 
+
+// Walk the light DOM AND any open shadow roots. Kept local so capture-core stays dependency-free,
+// mirroring deepQueryAll in autofill-core. Without this, a login rendered by web components (any
+// Lightning/Salesforce page, many design systems) is invisible: querySelectorAll stops dead at
+// every shadow boundary.
+function deepAll(root, selector) {
+  if (!root || !root.querySelectorAll) return [];
+  const found = [...root.querySelectorAll(selector)];
+  let budget = 20000;
+  const visit = (node, depth) => {
+    if (depth > 8 || budget <= 0) return;
+    let els;
+    try { els = node.querySelectorAll('*'); } catch (_) { return; }
+    budget -= els.length;
+    for (const el of els) {
+      const sr = el.shadowRoot;
+      if (!sr) continue;
+      try { found.push(...sr.querySelectorAll(selector)); } catch (_) {}
+      visit(sr, depth + 1);
+    }
+  };
+  visit(root, 0);
+  return found;
+}
+
+// The element a user actually clicked. Inside shadow DOM an event's `target` is retargeted to the
+// host, so without composedPath every click on a web-component login button looks like a click on
+// an anonymous wrapper.
+function realTarget(e) {
+  try { const path = e.composedPath && e.composedPath(); if (path && path.length) return path[0]; } catch (_) {}
+  return e.target;
+}
+
 // Pull the username + password out of a submitted login form.
 export function extractLogin(form) {
   const pw = form.querySelector('input[type="password"]');
@@ -220,7 +253,7 @@ export function stillShowingLoginForm(doc) {
   // to flush layout, which on a page with pending web fonts also forces those to be decoded —
   // any failure there is then logged against OUR stack frame even though the asset is the site's.
   // No password field on the page means no login form, so there is nothing to measure.
-  const all = [...doc.querySelectorAll('input[type="password"]')];
+  const all = deepAll(doc, 'input[type="password"]');
   if (!all.length) return false;
   const hasLayout = docHasLayout(doc);
   const pws = all.filter((p) => visibleInput(p, hasLayout));
@@ -272,6 +305,32 @@ export function classifyOutcome(doc, url) {
 // attempt. This only ever BUFFERS a candidate: the existing outcome checks still decide
 // whether it's ever stored, so a rejected password still can't be saved.
 
+// Is this password box asking for the password you ALREADY have? Tagged, or named like it.
+function looksCurrentPassword(el) {
+  if (!el || !el.getAttribute) return false;
+  if (el.getAttribute('autocomplete') === 'current-password') return true;
+  const hint = ((el.getAttribute('name') || '') + ' ' + (el.id || '') + ' '
+    + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+  return /\b(current|old|existing|previous)\b/.test(hint);
+}
+
+// A sign-up form normally has "password" plus "confirm password". Two password fields is also
+// the signature of a CHANGE-password form, so capture used to skip both, which meant an account
+// you created by typing your own password was never saved. This tells the two apart: a signup
+// pair has no current-password box, and either both boxes are marked new-password or they simply
+// hold the same value. Reported by Alex after signing up to monster.com without using the
+// generated password, and finding nothing in his vault afterwards.
+export function looksLikeSignupPair(form) {
+  if (!form) return false;
+  const pws = [...form.querySelectorAll('input[type="password"]')];
+  if (pws.length !== 2) return false;
+  if (pws.some(looksCurrentPassword)) return false;
+  const first = pws[0].value;
+  if (!first) return false;
+  const bothNew = pws.every((p) => p.getAttribute('autocomplete') === 'new-password');
+  return bothNew || first === pws[1].value;
+}
+
 // Buttons that sit next to a password field but are not "log me in".
 const NOT_SUBMIT_RE = /show|hide|reveal|toggle|forgot|reset|cancel|close|dismiss|remember|back|help|search|menu|language/i;
 // Words that mark a button as the one that submits the credentials.
@@ -300,14 +359,19 @@ function submitControlFor(target) {
 // The smallest container around a form-less password field that also holds an identifier
 // field. Keeps username-guessing off the rest of the page (site search boxes, newsletter
 // inputs) when an SPA login has no <form> at all.
+// Step from a node up through its shadow host, so the climb does not stop at the boundary.
+function hostOfRoot(node) {
+  try { const r = node.getRootNode && node.getRootNode(); return (r && r.host) || null; } catch (_) { return null; }
+}
+
 function nearestScope(pw, doc) {
   const ID_SEL = 'input[type="email"], input[autocomplete~="username"], input[autocomplete~="email"], input[type="text"], input:not([type])';
-  let n = pw.parentElement, hops = 0;
-  while (n && hops++ < 6) {
+  let n = pw.parentElement || hostOfRoot(pw), hops = 0;
+  while (n && hops++ < 8) {
     if (n.querySelector && n.querySelector(ID_SEL)) return n;
-    n = n.parentElement;
+    n = n.parentElement || hostOfRoot(n);
   }
-  return doc;
+  return pw.getRootNode ? (pw.getRootNode().querySelector ? pw.getRootNode() : doc) : doc;
 }
 
 // Build a credential from a filled password field, whether or not it lives in a <form>.
@@ -317,13 +381,25 @@ export function extractLoginNear(pw, doc) {
   doc = doc || pw.ownerDocument || (typeof document !== 'undefined' ? document : null);
   const form = pw.form || (pw.closest && pw.closest('form'));
   if (form) {
-    if (looksLikeChangePassword(form)) return null;
+    // A change form is not ours. A signup's password + confirm pair IS: that account is
+    // worth saving whether or not the password came from Rekey.
+    if (looksLikeChangePassword(form) && !looksLikeSignupPair(form)) return null;
     return extractLogin(form);
   }
   if (!doc) return null;
-  const pws = [...doc.querySelectorAll('input[type="password"]')];
-  if (pws.filter((p) => p.value).length >= 2) return null;                              // set + confirm
-  if (pws.some((p) => p.getAttribute('autocomplete') === 'new-password')) return null;  // create form
+  const pws = deepAll(doc, 'input[type="password"]');
+  const filled = pws.filter((p) => p.value);
+  // A change screen with no <form> around it: several password boxes, one of them asking for the
+  // password you already have. There is no form to reject at the form level, so reject here.
+  // A plain login is untouched: it has a single password box, even though it is correctly tagged
+  // autocomplete="current-password".
+  if (pws.length >= 2 && pws.some(looksCurrentPassword)) return null;
+  // Two filled boxes holding the same value, with no current-password box, is a form-less
+  // signup rather than a change form.
+  const formlessSignupPair = filled.length === 2 && filled[0].value === filled[1].value
+    && !pws.some(looksCurrentPassword);
+  if (filled.length >= 2 && !formlessSignupPair) return null;
+  if (!formlessSignupPair && pws.some((p) => p.getAttribute('autocomplete') === 'new-password')) return null;
   return extractLogin(nearestScope(pw, doc));
 }
 
@@ -335,7 +411,7 @@ export function credentialsForSubmitClick(doc, target) {
   const btn = submitControlFor(target);
   if (!btn) return null;
   const form = btn.form || (btn.closest && btn.closest('form'));
-  const filled = (root) => [...root.querySelectorAll('input[type="password"]')].filter((p) => p.value);
+  const filled = (root) => deepAll(root, 'input[type="password"]').filter((p) => p.value);
   const pw = (form ? filled(form)[0] : null) || filled(doc)[0];
   if (!pw) return null;
   return extractLoginNear(pw, doc);
@@ -361,19 +437,19 @@ export function install(send) {
   document.addEventListener('submit', (e) => {
     const f = e.target;
     if (!f || f.tagName !== 'FORM') return;
-    if (looksLikeChangePassword(f)) return;
+    if (looksLikeChangePassword(f) && !looksLikeSignupPair(f)) return;
     fire(extractLogin(f));
   }, true);
 
   // JS-driven logins that never fire `submit`.
   document.addEventListener('click', (e) => {
-    try { fire(credentialsForSubmitClick(document, e.target)); } catch (_) { /* never break the page */ }
+    try { fire(credentialsForSubmitClick(document, realTarget(e))); } catch (_) { /* never break the page */ }
   }, true);
 
   // Enter in the password box submits on most of those same sites.
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter') return;
-    const t = e.target;
+    const t = realTarget(e);
     if (!t || t.tagName !== 'INPUT' || String(t.type).toLowerCase() !== 'password' || !t.value) return;
     try { fire(extractLoginNear(t, document)); } catch (_) { /* never break the page */ }
   }, true);

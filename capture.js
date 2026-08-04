@@ -7,7 +7,15 @@
 (async () => {
   try {
     const mod = await import(chrome.runtime.getURL('capture-core.js'));
-    const inTopFrame = window.top === window; // only surface the prompt in the main page
+    const inTopFrame = window.top === window;
+    // Capture now runs in EVERY frame, because whole applications get rendered inside one
+    // iframe (iCIMS job applications are a full-page frame, and Rekey saw nothing at all there).
+    // UI is a separate question: a card may appear in the top page, or inside a frame big enough
+    // to hold one, but never inside an ad slot or a tracking pixel.
+    const frameBigEnough = () => {
+      try { return window.innerWidth >= 320 && window.innerHeight >= 320; } catch (_) { return false; }
+    };
+    const mayShowUI = inTopFrame || frameBigEnough();
 
     // If THIS page loads already showing a login error, OR we've bounced back to a login
     // form on an auth URL, a just-submitted login (that navigated here) actually failed.
@@ -56,7 +64,7 @@
           try {
             chrome.runtime.sendMessage({ type: 'rekey_capture', ...cred }, (res) => {
               if (chrome.runtime.lastError) return; // background asleep, skip prompt
-              if (inTopFrame && res && res.unlocked && !res.dupe) offerToSave(cred);
+              if (mayShowUI && res && res.unlocked && !res.dupe) offerToSave(cred);
             });
           } catch (_) { /* not ready */ }
           return;
@@ -76,7 +84,7 @@
     });
 
     // Autofill: offer to fill a saved login, or a fresh strong password on reset pages.
-    if (inTopFrame) setupAutofill();
+    if (mayShowUI) setupAutofill();
   } catch (_) { /* injection not allowed here */ }
 })();
 
@@ -129,6 +137,13 @@ async function setupAutofill() {
   // proactively tell the user to unlock FIRST (before they try), then auto-switch to the real
   // prompt once they've unlocked in the Rekey popup. Master password never enters the page.
   const offerGenerate = async (nu) => {
+    // Recognising the page is enough to commit to remembering this account. Arming and watching
+    // used to happen only if the user clicked "Generate & fill", so anyone who ignored the card
+    // and typed their own password finished signup with nothing saved (found on monster.com).
+    // Neither call can create a phantom account: arming only matters once a real credential is
+    // confirmed, and the watcher commits only after the form actually goes through.
+    try { chrome.runtime.sendMessage({ type: 'rekey_arm_save', host: hostOf() }); } catch (_) {}
+    watchSignupSubmit(nu, null);
     if (await isUnlocked()) { showGeneratePrompt(nu); return; }
     prompt.showFillPrompt({
       title: 'Unlock Rekey to generate a password here', site: hostOf(), anchor: nu.newPass,
@@ -306,11 +321,18 @@ async function setupAutofill() {
   setInterval(scan, 1500); // catch SPA route changes that don't mutate the DOM much
 }
 
-// After a "Generate & fill" on a NEW site, only save the account once the signup form is
-// actually submitted AND it goes through (the form disappears / the page navigates). If the
-// user never submits, e.g. a signup modal popped up and they ignored it, nothing is saved,
-// so no phantom account. Grabs the username from the form at submit time (before navigation).
+// Save the account once the signup form is actually submitted AND it goes through (the form
+// disappears / the page navigates). If the user never submits, e.g. a signup modal popped up and
+// they ignored it, nothing is saved, so no phantom account. Grabs the username from the form at
+// submit time (before navigation).
+//
+// `password` may be null, meaning "whatever the user ends up typing". That is the case when we
+// start watching as soon as the signup is recognised, rather than only after a Generate & fill.
 function watchSignupSubmit(nu, password) {
+  if (!nu || !nu.newPass) return;
+  // Watch each field once. A generated fill can arm this after the page-load arm already did.
+  if (nu.newPass.__rekeySignupWatched && password == null) return;
+  nu.newPass.__rekeySignupWatched = true;
   const form = nu.newPass.form || (nu.newPass.closest && nu.newPass.closest('form'));
   const getUser = () => {
     const scope = form || document;
@@ -327,14 +349,21 @@ function watchSignupSubmit(nu, password) {
     }
     return u && u.value ? String(u.value).trim() : '';
   };
-  let done = false, submitted = false, capturedUser = '';
+  let done = false, submitted = false, capturedUser = '', capturedPass = password || '';
   const commit = () => {
     if (done) return; done = true;
-    try { chrome.runtime.sendMessage({ type: 'rekey_save_signup', host: hostOf(), username: capturedUser, password }); } catch (_) {}
+    if (!capturedPass) return; // nothing was typed, so there is no account to remember
+    try { chrome.runtime.sendMessage({ type: 'rekey_save_signup', host: hostOf(), username: capturedUser, password: capturedPass }); } catch (_) {}
   };
   const onSubmit = () => {
     submitted = true;
     capturedUser = getUser(); // capture now, before any navigation clears the fields
+    // Read the password at submit time too, so a password the user typed themselves is saved,
+    // not just one Rekey generated.
+    if (!password) {
+      const live = (nu.newPass && nu.newPass.value) ? String(nu.newPass.value) : '';
+      if (live) capturedPass = live;
+    }
     const deadline = Date.now() + 7000;
     const tick = () => {
       if (done) return;

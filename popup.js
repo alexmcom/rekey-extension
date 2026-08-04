@@ -216,6 +216,9 @@ function openApp() {
   $('tabHistory').onclick = () => switchTab('history');
   $('scanBtn').onclick = scanAll;
   $('addToggle').onclick = toggleAddForm;
+  // The popup is a lookup surface; the full-tab vault is the management one. It reuses the
+  // session key established here, so it opens straight into the table without asking again.
+  $('openVaultBtn').onclick = () => { chrome.runtime.openOptionsPage(); window.close(); };
   // Settings & backup are tucked into a collapsible panel so the main screen stays calm -
   // just Scan, Add, and your accounts. Everything else is one click away under here.
   $('settingsToggle').onclick = () => {
