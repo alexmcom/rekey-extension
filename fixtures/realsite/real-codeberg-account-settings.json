@@ -1,0 +1,13 @@
+{
+  "url": "https://codeberg.org/user/settings/account",
+  "kind": "change",
+  "note": "Row 11 (2 Oct 2026 8:30 PM). Live page holds the change form AND a 'Delete your account' one-password form. 0.1.12 offered 'Fill & sign in' on the delete form. Must not be read as a login.",
+  "expect": {
+    "findLoginFields": null,
+    "findChangePasswordForm": {
+      "current": "old_password",
+      "newPass": "password",
+      "confirm": "retype"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+<!doctype html><html><body><div class="page-content user settings account">
+<h4 class="ui top attached header">Change password</h4><div class="ui attached segment">
+<form class="ui form ignore-dirty" action="/user/settings/account" method="post"><input type="hidden" name="_csrf" value="x">
+<div class="autofill-dummy" aria-hidden="true"><input type="text" name="_autofill_dummy_username" tabindex="-1"><input type="password" name="_autofill_dummy_password" tabindex="-1"></div>
+<label for="old_password">Current password</label><input id="old_password" name="old_password" type="password" autocomplete="current-password">
+<label for="password">New password</label><input id="password" name="password" type="password" autocomplete="new-password">
+<label for="retype">Confirm new password</label><input id="retype" name="retype" type="password" autocomplete="new-password">
+<button class="ui primary button">Update password</button></form></div>
+<h4 class="ui top attached error header">Delete your account</h4><div class="ui attached error segment">
+<div class="ui red message">This operation will permanently delete your user account. It CANNOT be undone.</div>
+<form class="ui form ignore-dirty" id="delete-form" action="/user/settings/account/delete" method="post"><input type="hidden" name="_csrf" value="x">
+<div class="autofill-dummy" aria-hidden="true"><input type="text" name="_autofill_dummy_username" tabindex="-1"><input type="password" name="_autofill_dummy_password" tabindex="-1"></div>
+<div class="required field"><label for="password-confirmation">Password</label><input id="password-confirmation" name="password" type="password" autocomplete="off" required></div>
+<div class="field"><button class="ui red button delete-button" data-modal-id="delete-account" data-type="form" data-form="#delete-form">Confirm deletion</button></div>
+</form></div></div></body></html>

@@ -1,0 +1,8 @@
+{
+  "url": "https://auth.wikimedia.org/enwiki/w/index.php?title=Special:UserLogin",
+  "kind": "login-success",
+  "note": "Row 11 D-RK (2 Oct 2026). Wikipedia's sign-in page after a sign-in that WORKED on another of its domains: 'You are already logged in' + a generic cookie error. 0.1.12 read it as a rejection and flagged the correct password.",
+  "expect": {
+    "detectLoginError": false
+  }
+}
