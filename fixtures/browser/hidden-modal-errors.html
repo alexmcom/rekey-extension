@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Replica of leolist.cc (Lab Recorder 22 Nov 2026, 5 false "login error" flags): every page ships
+     closed modals (sign-in, account activation, password recovery, MFA) hidden by a CSS CLASS, with their
+     error paragraphs pre-rendered as display:none. Nobody signed in; nothing on screen is an error. -->
+<html><head><meta charset="utf-8"><title>Listings</title>
+<style>.ll-modal{display:none}.ll-modal--open{display:block}.auth__error{color:#c00}</style></head>
+<body><h1>Listings</h1><p>Browse the latest listings near you.</p>
+<div class="ll-modal js-modal" id="modal-auth"><form><input type="email" name="login_email">
+  <input type="password" name="login_password"><p class="auth__error" id="auth-global-error" style="display: none;">Something went wrong. You can try again or <a href="/kb">contact our customer support team</a></p>
+  <button type="submit">Sign In</button></form></div>
+<div class="ll-modal js-modal" id="modal-activate-account"><div class="ll-modal__content"><div class="auth-activate__message">
+  <h2>Activate your Account</h2><p>Check your email inbox and click the special link inside to activate your new account</p></div>
+  <p>Can't find the email? Check your spam folder.</p></div></div>
+<div class="ll-modal js-modal" id="modal-password-recovery"><p>No worries. Type in your email and we'll send you a new password</p>
+  <div> <p class="auth__error js-generic-error" style="display: none;">Something went wrong. You can try again</p> </div></div>
+<div class="ll-modal js-modal" id="modal-mfa"><div class="auth-mfa__errors"><p class="auth__error" id="mfa-incorrect-code" style="display: none;">Incorrect code. Please try again</p></div></div>
+<button id="open-bad" type="button" onclick="document.getElementById('modal-auth').classList.add('ll-modal--open');document.getElementById('auth-global-error').textContent='Incorrect email or password.';document.getElementById('auth-global-error').style.display='block'">x</button>
+</body></html>
