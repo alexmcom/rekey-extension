@@ -50,6 +50,8 @@ export const genericRecipe = {
   timeoutMs: 6000,
 };
 
+const MS_CHANGE_URL = 'https://account.live.com/password/Change';
+
 // Site-specific recipes, keyed by root domain. Two independent things can live here:
 //   selectors          — exact field/submit selectors when the generic recipe misses.
 //   changePasswordUrl  — a KNOWN-GOOD page where the password can be changed in-place.
@@ -63,6 +65,16 @@ export const siteRecipes = {
   'wetransfer.com': { resetUrl: 'https://wetransfer.com/forgot-password' },
   'dropbox.com':    { resetUrl: 'https://www.dropbox.com/forgot' },
   'spotify.com':    { resetUrl: 'https://accounts.spotify.com/en/password-reset' },
+  // Microsoft (Outlook.com, Hotmail, Live): the password is NOT changed inside Outlook. It lives
+  // on the Microsoft account. manualChangeUrl = a KNOWN-GOOD change page that the guided hand-off
+  // opens for the user. It is deliberately NOT a changePasswordUrl: Rekey never runs its automatic
+  // background change on an email account that resets everything else. URL from the timed run of
+  // 13 Aug 2026 (research/reset-timing), re-confirmed 15 Nov 2026: logged out it goes to
+  // Microsoft's sign-in and returns to this page.
+  'live.com':       { manualChangeUrl: MS_CHANGE_URL, manualLabel: 'your Microsoft account' },
+  'outlook.com':    { manualChangeUrl: MS_CHANGE_URL, manualLabel: 'your Microsoft account' },
+  'hotmail.com':    { manualChangeUrl: MS_CHANGE_URL, manualLabel: 'your Microsoft account' },
+  'microsoft.com':  { manualChangeUrl: MS_CHANGE_URL, manualLabel: 'your Microsoft account' },
 };
 
 export function recipeForSite(site) {
@@ -79,6 +91,15 @@ export function recipeForSite(site) {
 export function changePasswordUrlForSite(site) {
   const r = siteRecipes[normalizeDomain(site)];
   return (r && r.changePasswordUrl) || null;
+}
+
+// A curated change page for the GUIDED HAND-OFF only, or null. Never a guess, and never used
+// for the automatic background change (see the Microsoft entries above). Looks up the exact host
+// first, then the registrable domain, so outlook.live.com and login.live.com both find live.com.
+export function manualChangeForSite(site) {
+  const host = normalizeDomain(site);
+  const r = siteRecipes[host] || siteRecipes[registrableDomain(host)];
+  return (r && r.manualChangeUrl) ? { url: r.manualChangeUrl, label: r.manualLabel || host } : null;
 }
 
 // A curated "forgot password" reset URL for this site, or null. Never a guess.

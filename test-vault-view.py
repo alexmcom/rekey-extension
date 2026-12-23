@@ -182,11 +182,11 @@ async def main():
             await page.wait_for_timeout(180)
             return await page.evaluate("() => document.querySelectorAll('#rows tr').length")
 
-        check('filter: breached selects the one breached account', await chip('Breached') == 1)
+        check('filter: leaked selects the one leaked account', await chip('Leaked') == 1)
         check('filter: reused selects both accounts sharing a password', await chip('Reused') == 2)
         check('filter: weak selects the short password', await chip('Weak') == 1)
-        check('filter: over 90 days selects the old one', await chip('Over 90 days') == 1)
-        check('filter: SSO selects the account with no password', await chip('SSO') == 1)
+        check('filter: over a year selects the old one', await chip('Over a year') == 1)
+        check('filter: SSO selects the account with no password', await chip('No password') == 1)
         check('filter: all comes back to everything', await chip('All') == n)
 
         # ---- 7. sort ----

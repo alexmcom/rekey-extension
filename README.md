@@ -1,84 +1,106 @@
 # Rekey
 
-**Finds your breached passwords and walks you through fixing each one, without ever locking you out.**
+**Finds your leaked passwords and helps you change each one.**
 
-Rekey is a local-first, zero-knowledge browser extension (Chrome / Edge / Brave, Manifest V3). Most password managers only *tell* you a password was leaked. Rekey helps you fix it: it detects breached passwords, generates a strong replacement, takes you to the site's change page, and saves the new password once it's confirmed working, keeping the old one until then, so you can't get locked out.
+Rekey is a browser extension for Chrome, Edge and Brave (Manifest V3). Most password managers tell you a password was leaked and stop there. Rekey also opens the site's change page, fills in a strong new password and keeps the old one until you sign in with the new one.
 
-This repository is public so you don't have to take our word for any of it. **A password manager should be auditable.** Read the code, run the tests, verify the claims below.
+This repository is public so you don't have to take our word for any of it. Read the code, run the tests and check the claims below.
 
-> Status: **beta.** This is early software. Use it alongside your existing password manager and with low-stakes accounts while it's being validated.
+> Status: **beta.** Use it next to your current password manager and start with accounts that don't matter much.
 
 ## What it does
 
-- **Breach detection** against Have I Been Pwned, using k-anonymity (only the first 5 characters of a SHA-1 hash ever leave your device, never a password).
-- **Guided fixing, no lockout**: on a breached account, Rekey takes you to the change page, hands you a strong new password, and only records it once the new one works. The old password is kept until then.
-- **Autofill & capture**: fills saved logins and offers to save new ones.
-- **Local-first, zero-knowledge vault**: AES-GCM encryption, PBKDF2 key derivation, encrypted entirely on your device with a master password only you know.
-- **Optional end-to-end-encrypted sync**: the server only ever stores ciphertext it cannot read.
-- **Recovery key** so you never lose your vault.
+- **Leak check.** Your saved passwords are checked against Have I Been Pwned. Only the first 5 characters of a SHA-1 hash leave your device, never a password.
+- **Help with changing a password.** Rekey opens the site's change page and fills in the current and the new password when you click. You press the site's own save button.
+- **Your old password stays** in the vault until a sign-in with the new one works.
+- **Fill and save.** It fills saved logins when you click and offers to save new ones. If a site rejects a saved password, Rekey stops filling it.
+- **An encrypted vault on your device.** AES-GCM, with the key made from your master password by PBKDF2 (600,000 rounds).
+- **Sync, only if you turn it on.** The vault is encrypted before it leaves your device. The server stores that encrypted copy and the email address you sign in with.
+- **A recovery key.** It opens the vault if you forget the master password. If you lose both, nobody can open it, and that includes us.
 
-## Verify the privacy claims yourself
+## What it does not do
 
-- **Passwords never leave your device unencrypted.** Crypto lives in `core.js` (`encryptJSON` / `decryptJSON`, PBKDF2 + AES-GCM). Tests in `test-core.js` and `test-browser.js` assert the stored blob never contains the plaintext.
-- **The breach check is k-anonymized.** See where only a 5-char hash prefix is sent (`api.pwnedpasswords.com/range/...`), the full password/hash never leaves the device.
-- **No telemetry, no tracking.** There are no analytics or reporting calls. The only network endpoints are the breach range API and (if you opt in) the sync endpoint. Grep the source: there is no `eval`, no remote code, no third-party trackers.
-- **No inbox access.** Rekey never requests or uses email access. A change is confirmed by the new password working when you sign in, not by reading a confirmation email.
-- **Anti-phishing autofill.** Saved logins are only offered on a domain that matches the saved site (`hostMatchesSite` in `recipes.js`).
+- It does not change passwords by itself in the background, and nothing runs on its own when a site is breached.
+- It does not watch for leaks all day. It checks when you open Rekey or press "Check for leaks now".
+- The first time on a site, you press the save button. Rekey offers to press it for you only when you are already on the site's change form, or on a site where a change has worked before.
+- It can't get past a sign-in, a login code or a human check. You do those yourself.
+
+## Check the privacy claims yourself
+
+- **Encryption** is in `core.js` (`encryptJSON`, `decryptJSON`, `deriveKey`). `test-core.js` and `test-browser.js` check that the stored vault never contains a readable password.
+- **The leak check** is in `popup.js`. Look for `api.pwnedpasswords.com/range/`.
+- **Network.** The code talks to two places: the leak check above and, if you turn on sync, the sync server (`sync.js`). There are no analytics, no `eval` and no code loaded from elsewhere.
+- **No inbox access.** Rekey never asks for your email account.
+- **Look-alike sites.** Saved logins are only offered on a domain that matches the saved one (`hostMatchesSite` in `recipes.js`).
+- **Lab Recorder** (`lab-recorder.js`) is a bug-report tool. It is off unless you turn it on. It saves a cleaned copy of login pages on your own computer, with typed text left out, and sends nothing.
 
 ## Permissions, and why
 
-- `storage`: store your encrypted vault locally.
-- `scripting` + `activeTab`: fill/submit a change-password form on the tab you choose, only on your click.
-- `tabs`: open a site's change/reset page to help you update a breached password.
-- `favicon`: show site icons from Chrome's local cache (no network).
-- host permission `api.pwnedpasswords.com`: the k-anonymized breach check.
-- content scripts on all sites: a password manager has to work on any site you log into. No browsing data is collected or transmitted.
+| Permission | Why |
+|---|---|
+| `storage` | Keeps your encrypted vault on this computer |
+| `scripting`, `activeTab` | Fills or submits a change form in the tab you chose, when you click |
+| `tabs` | Shows logins for the site you're on and opens a site's change page |
+| `favicon` | Shows site icons from Chrome's own cache |
+| `alarms` | Syncs every few minutes if sync is on, and times the clearing of a copied password |
+| `contextMenus` | The right-click menu on a box |
+| `offscreen` | A hidden page that clears a password you copied, if you turn that on |
+| `api.pwnedpasswords.com` | The leak check |
+| Content script on all sites | A password manager has to work on any site you sign in to. No browsing data is collected or sent |
+| Optional: `clipboardRead`, `clipboardWrite` | Clearing a copied password only if it's still on the clipboard. Chrome asks you first |
+| Optional: `downloads`, `downloads.ui` | Saving Lab Recorder files. Chrome asks you first |
 
-## Run it locally
+## Run it
+
+1. Download this repository.
+2. Go to `chrome://extensions` and turn on Developer mode.
+3. Click "Load unpacked" and choose this folder.
+
+## Run the tests
 
 ```
-# Load the extension
-1. Clone or download this repo.
-2. Go to chrome://extensions, enable Developer mode, click "Load unpacked", select this folder.
-
-# Run the test suite (Node + jsdom)
 npm install
-node test-core.js
-node test-autofill.js
-node test-capture.js
-node test-rotate.js
-node test-sync.js
-node test-learn.js
-node test-realsite-battery.js
+for t in core model autofill capture changepw rotate sync learn identity twofa lab-recorder vault-structure realsite-battery; do node test-$t.js; done
+```
 
-# Run the real-browser battery (headless Chromium, not jsdom)
-pip install playwright
-python3 -m playwright install chromium
+`test-browser.js` runs inside Chrome instead: load the extension and open `test.html` in it.
+
+These need a build first:
+
+```
+python3 build.py
+npm install playwright-core && node test-popup.mjs
+pip install playwright && python3 -m playwright install chromium
 python3 test-browser-battery.py
+python3 test-e2e-change-matrix.py
 ```
 
-`test-realsite-battery.js` replays the markup of real login pages (GitLab, Hacker News, Wikipedia, PayPal, Netflix and others) captured as fixtures.
+`test-realsite-battery.js` runs against login pages from GitLab, Hacker News, Wikipedia, PayPal, Netflix and others. Three tests that replay full pages saved from chess.com are not here, because those pages belong to chess.com.
 
-`test-browser-battery.py` is the one that matters most for autofill. jsdom has no layout engine and only approximates events, so it cannot tell whether a site's own form model registered a fill. The browser battery loads the shipping `autofill-core.js` and `capture-core.js` into headless Chromium against pages that expose their internal state, and asserts the site believed the fill, the validator cleared, and the submit was accepted. It also asserts Rekey never ticks a bot check.
+## Compare it with the Chrome Web Store version
 
-## Verify the published build matches this source
+The store package is made from these files by `build.py`, without the tests.
 
-The exact package uploaded to the Chrome Web Store is built from these files, with the runtime files and `icons/` only, no tests or fixtures. To check that the published version is the code you are reading:
+Version 0.1.50 was sent to Google for review on 23 December 2026. Until it's approved, the store still has 0.1.7. This is the package that was sent:
 
 ```
-# The current release
-version:  0.1.4
-sha256:   07e8253b212a31ba7540f2b122bfc958695aa031b10fd8914848349a9c5bab7c
+version: 0.1.50
+sha256:  68b618ef0fa8f214dfe468d9a01aa5fe62332b878b3a3157f467af6dae21f171
 ```
 
-Each release is tagged here with the `.zip` attached, so you can hash the attached file yourself (`shasum -a 256 rekey-chrome-store.zip`) and compare it against the value published with the tag.
-
-This does not, on its own, prove the Web Store copy is identical, because Google re-signs every package it distributes. What it does give you is a fixed, published reference point: if the extension ever ships behaviour that is not in this repository, the difference is visible.
+A zip you build yourself has different file dates, so its hash will differ. Compare the files inside it instead. Google also signs every package again, so this can't prove the store copy is identical. It gives you a fixed point to compare against.
 
 ## Security
 
-See [`SECURITY-REVIEW.md`](SECURITY-REVIEW.md) for the self-audit (crypto choices, threat model, accepted risks). Found something? Email **mccomas0@gmail.com**: please report privately before disclosing.
+[`SECURITY-REVIEW.md`](SECURITY-REVIEW.md) is our own review from July 2026. No outside firm has audited Rekey. Found something? Email **mccomas0@gmail.com** before you publish it, please.
+
+## Data and fonts from others
+
+- Site password rules and change-page links: [apple/password-manager-resources](https://github.com/apple/password-manager-resources), MIT License
+- Sites that offer two-step login: [2factorauth/twofactorauth](https://github.com/2factorauth/twofactorauth), MIT License
+- Word list for passphrases: [EFF Large Wordlist](https://www.eff.org/dice), CC BY 3.0
+- Fonts: Source Sans 3 and Instrument Serif, SIL Open Font License 1.1, in [`fonts/OFL.txt`](fonts/OFL.txt)
 
 ## License
 
-[GNU AGPL-3.0-or-later](LICENSE). You may read, run, study, and modify the code. If you distribute or host a modified version, you must open-source it under the AGPL too, which keeps every version of Rekey open and prevents it from being taken into a closed product.
+[GNU AGPL-3.0-or-later](LICENSE). You can read, run, study and change the code. If you share or host a changed version, you have to publish its source under the same license.

@@ -52,6 +52,18 @@ function fillable(el) {
   if (el.type === 'hidden') return false;
   const style = (el.getAttribute && (el.getAttribute('style') || '')) || '';
   if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(style)) return false;
+  // Hidden from people on purpose (aria-hidden decoy boxes, e.g. Forgejo's "autofill-dummy").
+  try { if (el.closest && el.closest('[aria-hidden="true"]')) return false; } catch (_) {}
+  // Not rendered at all. chess.com (1 Dec 2026) keeps a hidden COPY of its username + password boxes
+  // inside a display:none div (set by a stylesheet, not an inline style) in the same form as the real
+  // ones. Rekey picked the hidden password box, saw "2 password boxes = change form", and anchored its
+  // card to a box with no size, so the card flashed for a split second and vanished. Only judged where
+  // the browser has a layout engine (jsdom has none: every box would look unrendered there).
+  try {
+    const d = el.ownerDocument;
+    if (d && d.body && d.body.offsetHeight > 0 && el.offsetParent === null
+      && !(el.getClientRects && el.getClientRects().length > 0)) return false;
+  } catch (_) {}
   return true;
 }
 
@@ -61,6 +73,32 @@ function formLooksLikeSignup(form) {
   const t = [...form.querySelectorAll('button, input[type="submit"], input[type="button"]')]
     .map((b) => ((b.textContent || '') + ' ' + (b.value || ''))).join(' ').toLowerCase();
   return /sign[\s-]?up|create\s+account|register|\bjoin\b/.test(t) && !/sign[\s-]?in|log[\s-]?in/.test(t);
+}
+
+// A password box that confirms something destructive: "Delete your account" on Codeberg's
+// settings page asks for the password in a one-box form, which is the shape of a login. Rekey
+// offered "Fill & sign in" there (Row 11, 2 Oct 2026 8:30 PM). Never fill or submit those. Read
+// from the form's own action/id/class, its buttons, and the nearest heading above it.
+const DESTRUCTIVE_RE = /\b(delete|deletion|deactivat\w*|remove|destroy|erase|terminate|close)\b[\s\S]{0,20}\b(account|profile|user|data|everything)\b|\bdelete[-_ ]?(account|form|user)\b|account[-_ ]?delet|confirm deletion|danger zone/i;
+export function inDestructiveForm(pw) {
+  try {
+    const form = pw.form || (pw.closest && pw.closest('form'));
+    const bits = [];
+    if (form) {
+      bits.push(form.getAttribute('action') || '', form.id || '', String(form.className || ''));
+      for (const b of form.querySelectorAll('button, input[type="submit"], input[type="button"]')) bits.push((b.textContent || '') + ' ' + (b.value || ''));
+    }
+    // The closest heading before the box (walk up a few levels, look at preceding headings).
+    let n = form || pw.parentElement;
+    for (let depth = 0; n && depth < 4; depth++, n = n.parentElement) {
+      let sib = n.previousElementSibling, hops = 0;
+      while (sib && hops++ < 3) {
+        if (/^H[1-6]$/.test(sib.tagName) || /header|title/i.test(String(sib.className || ''))) { bits.push(sib.textContent || ''); break; }
+        sib = sib.previousElementSibling;
+      }
+    }
+    return DESTRUCTIVE_RE.test(bits.join(' \n '));
+  } catch (_) { return false; }
 }
 
 // Find a LOGIN form's username + password fields (for filling a saved login).
@@ -76,6 +114,15 @@ export function findLoginFields(doc) {
   // form to skip. (The old page-wide "2+ passwords = change form" bail missed every such page.)
   const isChangeOrNew = (p) => {
     if (p.getAttribute('autocomplete') === 'new-password') return true;
+    // A lone box whose label or card says "New Password" / "Update Password" (Ticketmaster's
+    // Sign In & Security, 4 Oct 2026). It carries no new-password tag, so Rekey read it as a
+    // login and offered "Fill your saved login": Fill only put the CURRENT password in the new
+    // box, twice. Ticketmaster's reuse rule caught it; a site without one would have "changed"
+    // the password to itself.
+    if (looksNewPasswordBox(p, doc)) return true;
+    // A box labelled "Current password" on a page with other password boxes and no <form> around
+    // them is the first box of a change form, not a login (chess.com settings, 1 Dec 2026).
+    if (!p.form && pws.length >= 2 && /\b(current|old|existing)\b/.test(labelTexts(p) + ' ' + wordingHint(p))) return true;
     const form = p.form;
     if (form) {
       const fpws = [...form.querySelectorAll('input[type="password"]')].filter(fillable);
@@ -84,7 +131,7 @@ export function findLoginFields(doc) {
     }
     return false;
   };
-  const candidates = pws.filter((p) => !isChangeOrNew(p));
+  const candidates = pws.filter((p) => !isChangeOrNew(p) && !inDestructiveForm(p));
   if (!candidates.length) return null;
   // When a page has both, prefer the form that is NOT a signup (button says login, not "create
   // account"); otherwise take the first in DOM order (login usually precedes register).
@@ -108,12 +155,92 @@ function buildLoginFields(loginPw, doc) {
   const scope = scopeFor(loginPw, doc);
   // Use ~= (whitespace-token match) not = : real sites set autocomplete to token lists like
   // "username webauthn" or "email username" (e.g. Wikipedia), which an exact match would miss.
-  let user = scope.querySelector('input[autocomplete~="username"], input[autocomplete~="email"], input[type="email"]');
-  if (!user || !fillable(user)) {
+  // First USABLE match, not the first match: chess.com's first email box is a hidden copy (see fillable).
+  let user = [...scope.querySelectorAll('input[autocomplete~="username"], input[autocomplete~="email"], input[type="email"]')].find(fillable) || null;
+  if (!user) {
     const texts = [...scope.querySelectorAll('input[type="text"], input:not([type])')].filter(fillable);
     user = texts.length ? texts[texts.length - 1] : null;
   }
   return { user: user && fillable(user) ? user : null, pass: loginPw };
+}
+
+// ---- Lone "new password" boxes (4 Oct 2026, Ticketmaster) -------------------------------
+// Some change forms are ONE box: no current password, no confirm, no new-password tag.
+// Ticketmaster's "Update Password" card is exactly that. Read the field's own wording first,
+// then the small card around it. "Reset" and "create" are left out on purpose: login pages
+// carry "Reset password" links and signups say "Create a password".
+const NEW_PW_WORD_RE = /\bnew\s*(?:pass(?:word)?|pwd|pw)\b|\bnewpass/;
+const CHANGE_CTX_RE = /\b(?:update|change|set|choose)\s+(?:your\s+|a\s+)?(?:new\s+)?password\b|\bnew\s+password\b|\bpassword\s+must\s+(?:include|contain|have)\b|\bmust\s+include\s+at\s+least\b/i;
+
+
+// The <label> sitting just above a box (or just above its wrapper), for pages whose labels are not
+// tied to the box. chess.com Settings > Change Password (1 Dec 2026): <label for="current-password">
+// over a box with NO id, name, placeholder or aria-label, so Rekey could not tell the current box
+// from the new one and offered nothing. Stops climbing once a wrapper holds another password box,
+// so one box never borrows its neighbour's label.
+function precedingLabelText(el) {
+  try {
+    for (let n = el, i = 0; n && n.nodeType === 1 && i < 4; n = n.parentElement, i++) {
+      if (n !== el && n.querySelectorAll && n.querySelectorAll('input[type="password"]').length > 1) break;
+      let s = n.previousElementSibling;
+      while (s && /^(BR|SCRIPT|STYLE)$/.test(s.tagName)) s = s.previousElementSibling;
+      if (s && s.tagName === 'LABEL') return ((s.textContent || '') + ' ' + (s.getAttribute('for') || '').replace(/[^a-z0-9]+/gi, ' ')).toLowerCase();
+      if (s) break;
+    }
+  } catch (_) { /* detached */ }
+  return '';
+}
+
+function labelTexts(el) {
+  const out = [];
+  try {
+    const lab = el.closest && el.closest('label');
+    if (lab) out.push(lab.textContent || '');
+    else out.push(precedingLabelText(el));
+    const ids = String((el.getAttribute && el.getAttribute('aria-labelledby')) || '').split(/\s+/).filter(Boolean);
+    const doc = el.ownerDocument;
+    for (const id of ids) { const n = doc && doc.getElementById(id); if (n) out.push(n.textContent || ''); }
+  } catch (_) { /* optional */ }
+  return out.join(' ').toLowerCase();
+}
+
+export function looksNewPasswordBox(pw, doc) {
+  if (!pw || !pw.getAttribute) return false;
+  if (pw.getAttribute('autocomplete') === 'current-password') return false;
+  const own = wordingHint(pw) + ' ' + labelTexts(pw);
+  if (CURRENT_WORD_RE.test(own)) return false;
+  if (NEW_PW_WORD_RE.test(own)) return true;
+  doc = doc || pw.ownerDocument;
+  // The card around the box: the innermost container whose text says change/update/new
+  // password decides. If that same container also says "sign in", it is a login, not a change.
+  const texts = scopeTextsFor(pw, doc).filter((t) => t.length <= 800).slice(0, 4);
+  const hit = texts.find((t) => CHANGE_CTX_RE.test(t));
+  if (!hit) return false;
+  return !LOGIN_RE.test(hit);
+}
+
+// A change form that is just ONE new-password box (see above). Returns the same shape as
+// capture-core's findChangePasswordForm, with current and confirm null, so the change watcher
+// and "Generate & fill" handle it. Never a signup, a delete-account box, or a box sitting next
+// to a username/email field (that is a login or a signup).
+export function findSoloChangeForm(doc) {
+  doc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!doc) return null;
+  const pws = deepQueryAll(doc, 'input[type="password"]').filter(fillable);
+  for (const p of pws) {
+    const scope = scopeFor(p, doc);
+    const mates = pws.filter((q) => scopeFor(q, doc) === scope);
+    if (mates.length !== 1) continue;
+    if (looksCurrentPw(p) || inDestructiveForm(p)) continue;
+    if (signupContext(doc, p, true) === 'signup') continue;
+    if (p.form) {
+      const idBox = [...p.form.querySelectorAll('input[type="email"], input[autocomplete~="username"], input[autocomplete~="email"]')].filter(fillable);
+      if (idBox.length) continue;
+    }
+    if (!looksNewPasswordBox(p, doc)) continue;
+    return { current: null, newPass: p, confirm: null, form: p.form || null };
+  }
+  return null;
 }
 
 // Build a lowercase "hints" string from a field's attributes + its <label>, so we can
@@ -141,17 +268,70 @@ function fieldHints(el) {
 // the current-password box on a change form that omits autocomplete attributes).
 function looksCurrentPw(el) {
   if (el.getAttribute('autocomplete') === 'current-password') return true;
-  return /\b(current|old|existing|previous)\b/.test(fieldHints(el));
+  if (/\b(current|old|existing|previous)\b/.test(fieldHints(el))) return true;
+  // The visible label too, wrapping or just above (airtable.com/account, 15 Dec 2026: no attributes
+  // at all, so the current box was taken for a confirm box and got the generated password).
+  return CURRENT_WORD_RE.test(labelTexts(el));
+}
+
+// "Confirm / repeat / re-enter your password" - the SECOND box, never the one being set.
+const CONFIRM_FIELD_RE = /\b(confirm|confirmation|repeat|re|retype|reenter|verify|verification|again|match)\b/;
+const CURRENT_WORD_RE = /\b(current|old|existing|previous|orig|original)\b/;
+
+// A field's WORDING - name, id, placeholder, aria-label, <label> - with the autocomplete
+// attribute deliberately left out. fieldHints() folds autocomplete in, which is fine everywhere
+// except the one question below, where that attribute is precisely what is on trial.
+function wordingHint(el) {
+  if (!el || !el.getAttribute) return '';
+  const raw = (el.getAttribute('name') || '') + ' ' + (el.getAttribute('id') || '') + ' '
+    + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '');
+  let out = raw.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[^a-z0-9]+/gi, ' ').toLowerCase();
+  try {
+    const id = el.getAttribute('id');
+    const doc = el.ownerDocument;
+    if (id && doc) {
+      const esc = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(id) : id.replace(/"/g, '\\"');
+      const lab = doc.querySelector('label[for="' + esc + '"]');
+      if (lab) out += ' ' + String(lab.textContent || '').toLowerCase();
+    }
+  } catch (_) { /* label lookup optional */ }
+  return out;
+}
+
+export function looksConfirmField(el) { return CONFIRM_FIELD_RE.test(wordingHint(el)); }
+
+// Rails/Devise - and everything that copied it - puts autocomplete="current-password" on the
+// password box of a SIGN-UP form (`f.password_field :password` defaults to it) while the
+// confirmation box gets autocomplete="new-password". Read literally that pair says "current +
+// new", i.e. a change form, so Rekey refuses to touch the box it reads as the current password
+// and drops its generated password into the CONFIRMATION box alone. app.airops.com did exactly
+// that on 24 Aug 2026: Password stayed empty, "Password confirmation" held 20 random characters,
+// and the signup could not be completed. Alex's note on the recording: 'not filling in the
+// "passwords section"'.
+//
+// The tell is structural, not site-specific: a real change form always has a box for the NEW
+// password. A form whose ONLY other password box is a confirmation box has nowhere to put one,
+// so the box tagged "current" IS the new password. The "current" claim has to rest on the
+// autocomplete attribute alone - if the name, id, placeholder or label really says
+// current/old/existing, we believe it and stay out.
+export function looksLikeCreatePair(pws) {
+  if (!pws || pws.length !== 2) return false;
+  const first = pws[0], second = pws[1];
+  if (!first || !second || !first.getAttribute) return false;
+  if (!looksConfirmField(second) || looksConfirmField(first)) return false;
+  if (first.getAttribute('autocomplete') !== 'current-password') return false;
+  return !CURRENT_WORD_RE.test(wordingHint(first));
 }
 
 const SIGNUP_RE = /(sign[\s-]?up|create\s+(?:an?\s+|your\s+)?account|create\s+account|register|registration|get\s+started|join\s+(?:free|now|us|today)|new\s+account)/i;
-const LOGIN_RE = /(sign[\s-]?in|log[\s-]?in|welcome\s+back)/i;
+const LOGIN_RE = /(sign[\s-]?in|log[\s-]?in|welcome\s+back|let\s+me\s+in)/i; // "Let me in!": last.fm, 4 Dec 2026
 // The "switch to the other form" line, the single most reliable tell on a modal that has no
 // telling button text. A form that offers you the way OUT to login IS the signup form, and
 // vice versa. Checked before the generic word match, because "Already have an account? Log in"
 // contains BOTH a signup and a login word and would otherwise read as ambiguous.
 const SWITCH_TO_LOGIN_RE = /already\s+(?:have|got)\s+an?\s+account|already\s+(?:registered|a\s+member|signed\s+up)/i;
-const SWITCH_TO_SIGNUP_RE = /(?:don'?t|do\s+not|dont)\s+have\s+an?\s+account|not\s+(?:registered|a\s+member)\s*\??|new\s+(?:here|to\s+\w+)\s*\?/i;
+// last.fm: "Don‘t have a profile? Sign up for FREE" (curly apostrophe, profile not account).
+const SWITCH_TO_SIGNUP_RE = /(?:don[‘’'`]?t|do\s+not)\s+have\s+an?\s+(?:account|profile)|not\s+(?:registered|a\s+member)\s*\??|new\s+(?:here|to\s+\w+)\s*\?/i;
 
 // The text of each container around this password field, innermost first (a few levels only).
 // A signup modal's tell ("Create an account", "Already have an account? Log in") usually sits
@@ -220,8 +400,12 @@ export function signupContext(doc, pw, strict) {
 // login page can BOTH be one password box + an email, so we only treat a lone password as
 // "generate a new one here" when there's a positive signup signal AND no login signal. This
 // lets Rekey offer strong passwords on single-field signups without misfiring on logins.
+// 0.1.41: the loose check alone let a stray "Sign up" link inside a login form win, while
+// findLoginFields (strict) called the same box a login. Both claimed it: the Fill card went up and
+// "Fill a new strong password?" replaced it, and the signup watcher saved the sign-in as a new
+// account (last.fm, 4 Dec 2026). Real login evidence (button, switch line or URL) now vetoes.
 function looksLikeSignup(doc, pw) {
-  return signupContext(doc, pw) === 'signup';
+  return signupContext(doc, pw) === 'signup' && signupContext(doc, pw, true) !== 'login';
 }
 
 // Find a CREATE / RESET password form's fields (to fill a fresh strong password).
@@ -234,8 +418,11 @@ export function findNewPasswordFields(doc) {
   const pws = deepQueryAll(doc, 'input[type="password"]').filter(fillable);
   if (!pws.length) return null;
 
-  // Any current-password field (tagged OR inferred) → this is a change form → bail.
-  if (pws.some(looksCurrentPw)) return null;
+  // Any current-password field (tagged OR inferred) → this is a change form → bail. The one
+  // exception is a signup form that mislabels its password box as current-password (see
+  // looksLikeCreatePair): there is no current password on it to protect.
+  const createPair = looksLikeCreatePair(pws);
+  if (!createPair && pws.some(looksCurrentPw)) return null;
   // 3+ password fields is almost always current + new + confirm → also a change form.
   if (pws.length >= 3) return null;
 
@@ -247,7 +434,12 @@ export function findNewPasswordFields(doc) {
 
   // No current-password field is present, so the first (or explicitly-marked) field is
   // safely the new password and the other is confirm.
-  const newPass = pws.find((p) => p.getAttribute('autocomplete') === 'new-password') || pws[0];
+  // Never let the CONFIRM box be the primary: Rails tags it autocomplete="new-password" too, so
+  // picking the first new-password field alone lands the generated password in "Password
+  // confirmation" and leaves "Password" empty.
+  const newPass = pws.find((p) => p.getAttribute('autocomplete') === 'new-password' && !looksConfirmField(p))
+    || pws.find((p) => !looksConfirmField(p))
+    || pws[0];
   const confirm = pws.find((p) => p !== newPass) || null;
   return { newPass, confirm };
 }
@@ -307,4 +499,61 @@ export function setFieldValue(el, value) {
   fire(Event, 'blur');
   fire(Event, 'focusout');
   return el.value === value;
+}
+
+// ---- "Fill & sign in" (29 Sep 2026) ------------------------------------------------------
+// 1Password signs you in with one click from its bar; Rekey used to fill and then leave you to
+// find the site's own button. This finds that button for a filled password field. It must NEVER
+// pick a button that does something else: social sign-in ("Continue with Google"), "Forgot
+// password?", "Sign up", show-password toggles. When unsure it returns null and the caller
+// falls back to filling only, which is what Rekey did before.
+const SUBMIT_WORDS = /^\s*(log\s*-?\s*in|sign\s*-?\s*in|login|signin|continue|next|submit|go)\b/i;
+const NOT_SUBMIT = /delete|remove|deactivate|destroy|close (?:my |your |the )?account|erase|google|apple|facebook|microsoft|github|twitter|linkedin|amazon|passkey|forgot|reset|sign\s*-?\s*up|create|register|join|show|hide|cancel|back|code|without|magic link|sso|single sign/i;
+
+function controlText(el) {
+  return String((el.textContent || '') + ' ' + (el.value || '') + ' ' + ((el.getAttribute && el.getAttribute('aria-label')) || '')).replace(/\s+/g, ' ').trim();
+}
+
+function usableControl(el) {
+  if (!el || el.disabled) return false;
+  if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return false;
+  const style = (el.getAttribute && (el.getAttribute('style') || '')) || '';
+  if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(style)) return false;
+  return true;
+}
+
+export function findSubmitControl(passField, doc) {
+  doc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!passField || !doc) return null;
+  const sel = 'button, input[type="submit"], input[type="button"], [role="button"]';
+  // Visibility is only checked when the page has layout at all (the password field itself has a
+  // size); without layout (tests, odd embeds) every control would look invisible.
+  let hasLayout = false;
+  try { const r = passField.getBoundingClientRect(); hasLayout = !!(r && (r.width || r.height)); } catch (_) {}
+  const good = (el) => usableControl(el) && (!hasLayout || isOnScreen(el)) && !NOT_SUBMIT.test(controlText(el));
+  const form = passField.form;
+  if (form) {
+    const all = [...form.querySelectorAll(sel)].filter(good);
+    // An explicit submit control first: that is what pressing Enter in the form would press.
+    const explicit = all.filter((el) => (el.tagName === 'BUTTON' && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit')
+      || (el.tagName === 'INPUT' && el.type === 'submit'));
+    // A <button> with no type is a submit button too, which includes unlabelled icon toggles. So
+    // prefer one that says sign in, then one with any label, and take an unlabelled one only if
+    // it is the form's single submit control.
+    const pick = explicit.find((el) => SUBMIT_WORDS.test(controlText(el)))
+      || explicit.find((el) => controlText(el).length > 0)
+      || (explicit.length === 1 ? explicit[0] : null);
+    if (pick) return pick;
+    const worded = all.find((el) => SUBMIT_WORDS.test(controlText(el)));
+    if (worded) return worded;
+    return null;
+  }
+  // No <form> (single-page apps): look outward from the field, a few levels at most, for a
+  // control whose text says it signs in. Never guess on text alone beyond that.
+  let node = passField.parentElement;
+  for (let depth = 0; node && depth < 6; depth++, node = node.parentElement) {
+    const hit = [...node.querySelectorAll(sel)].filter(good).find((el) => SUBMIT_WORDS.test(controlText(el)));
+    if (hit) return hit;
+  }
+  return null;
 }

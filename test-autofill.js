@@ -1,7 +1,7 @@
 // Tests autofill field detection + filling against realistic forms (jsdom).
 // Run: node test-autofill.js
 import { JSDOM } from 'jsdom';
-import { findLoginFields, findNewPasswordFields, setFieldValue } from './autofill-core.js';
+import { findLoginFields, findNewPasswordFields, setFieldValue, findSubmitControl } from './autofill-core.js';
 
 let pass = 0, fail = 0;
 const ok = (l, c) => { console.log((c ? 'PASS ' : 'FAIL ') + l); c ? pass++ : fail++; };
@@ -212,6 +212,113 @@ function setup(html, url = 'https://accounts.spotify.com/login') {
   const f = findLoginFields(document);
   ok('picks the real login form over a signup modal on the same page',
     !!f && f.pass && f.pass.name === 'p2');
+}
+
+
+// ── R1. app.airops.com/users/sign_up, 24 Aug 2026 ──────────────────────────────
+// The exact markup the live page serves. Rails tags the SIGN-UP password box
+// autocomplete="current-password" and the confirmation box autocomplete="new-password", so
+// Rekey read the page as a change form, left "Password" alone and dropped its generated
+// password into "Password confirmation". Alex's note on the recording: 'not filling in the
+// "passwords section"'. Three attempts, three times only the confirmation box was filled.
+const AIROPS_SIGNUP = `<body><form id="email-sign-up-form" class="new_user">
+  <label for="user_first_name">First name</label>
+  <input type="text" name="user[first_name]" id="user_first_name">
+  <label for="user_email">Email</label>
+  <input type="email" name="user[email]" id="user_email">
+  <label for="user_password">Password</label>
+  <input autocomplete="current-password" placeholder="••••••••" type="password" name="user[password]" id="user_password">
+  <label for="user_password_confirmation">Password confirmation</label>
+  <input autocomplete="new-password" placeholder="••••••••" type="password" name="user[password_confirmation]" id="user_password_confirmation">
+  <input type="submit" name="commit" value="Sign up for AirOps">
+</form></body>`;
+{
+  setup(AIROPS_SIGNUP, 'https://app.airops.com/users/sign_up');
+  const f = findNewPasswordFields(document);
+  ok('AirOps signup: a Rails "current-password" signup box is still offered a generated password', !!f);
+  ok('AirOps signup: the PASSWORD box is the one filled, not the confirmation box',
+    !!f && f.newPass && f.newPass.id === 'user_password');
+  ok('AirOps signup: the confirmation box is filled too',
+    !!f && f.confirm && f.confirm.id === 'user_password_confirmation');
+  ok('AirOps signup: it is not mistaken for a login', findLoginFields(document) === null);
+}
+
+// R1b. The guard is narrow: a real change form whose current box SAYS current is still refused,
+// even when its second box is the confirmation (nothing here may weaken the F3 rule).
+{
+  setup(`<form>
+    <label for="cur">Current password</label>
+    <input type="password" id="cur" name="currentPassword" autocomplete="current-password">
+    <input type="password" id="cnf" name="confirmPassword" autocomplete="new-password">
+    <button>Update password</button></form>`, 'https://example.com/settings/password');
+  ok('a change form that names its current box is still never generate-filled',
+    findNewPasswordFields(document) === null);
+}
+
+// R1c. Three password boxes is a change form no matter how they are tagged.
+{
+  setup(`<form>
+    <input type="password" id="a" autocomplete="current-password">
+    <input type="password" id="b" autocomplete="new-password">
+    <input type="password" id="c" name="password_confirmation" autocomplete="new-password">
+    <button>Change password</button></form>`, 'https://example.com/settings');
+  ok('current + new + confirm is still refused', findNewPasswordFields(document) === null);
+}
+
+// R1d. A plain signup pair (both new-password) still puts the generated password in box one.
+{
+  setup(`<form>
+    <input type="password" id="np" name="password" autocomplete="new-password">
+    <input type="password" id="cp" name="password_confirmation" autocomplete="new-password">
+    <button>Create account</button></form>`, 'https://example.com/signup');
+  const f = findNewPasswordFields(document);
+  ok('a both-new-password signup pair fills password then confirmation',
+    !!f && f.newPass.id === 'np' && f.confirm && f.confirm.id === 'cp');
+}
+
+// 29 Sep 2026, "Fill & sign in": find the site's own sign-in button, and never a different one.
+{
+  setup(`<form><input type="text" id="u"><input type="password" id="p"><button type="button" id="g">Continue with Google</button><button type="submit" id="s">Log in</button></form>`);
+  ok('Fill & sign in: picks the form submit, skips "Continue with Google"', findSubmitControl(document.getElementById('p'), document)?.id === 's');
+}
+{
+  setup(`<form><input type="text" id="u"><input type="password" id="p"><button id="eye" aria-label="Show password"></button><button id="s">Sign in</button></form>`);
+  ok('Fill & sign in: skips a show-password toggle that is technically a submit button', findSubmitControl(document.getElementById('p'), document)?.id === 's');
+}
+{
+  setup(`<form><input type="text" id="u"><input type="password" id="p"><input type="button" id="s" value="Sign In"><a href="#">Forgot your username or password?</a></form>`);
+  ok('Fill & sign in: an input type=button labelled Sign In counts (TypeRacer-style)', findSubmitControl(document.getElementById('p'), document)?.id === 's');
+}
+{
+  setup(`<form><input type="email" id="u"><input type="password" id="p"><button type="button" id="w">Log in without password</button><button type="button" id="f">Forgot password?</button></form>`);
+  ok('Fill & sign in: returns nothing rather than "Log in without password" or "Forgot password?"', findSubmitControl(document.getElementById('p'), document) === null);
+}
+{
+  setup(`<div class="card"><div><input type="text" id="u"></div><div><input type="password" id="p"></div><div><button id="soc">Sign in with Apple</button><div role="button" id="s">Log in</div></div></div>`);
+  ok('Fill & sign in: no <form> (single-page app), finds the nearby Log in control and not Apple', findSubmitControl(document.getElementById('p'), document)?.id === 's');
+}
+{
+  setup(`<div><input type="password" id="p"></div><div><div><div><div><div><div><div><button id="far">Submit feedback</button></div></div></div></div></div></div></div>`);
+  ok('Fill & sign in: does not reach far across the page for a button', findSubmitControl(document.getElementById('p'), document) === null);
+}
+
+// 0.1.41: last.fm login, 4 Dec 2026. Button "Let me in!", switch line "Don‘t have a profile? Sign up for FREE"
+// (curly apostrophe) INSIDE the form. The loose signup check called it a signup and its card replaced the Fill card.
+{
+  const LF = `<h1>Login</h1><form id="login" method="post" action="/login">
+    <label for="u">Username or Email</label><input type="text" name="username_or_email" id="u">
+    <label for="p">Password</label><input type="password" name="password" id="p">
+    <button type="submit" name="submit">Let me in!</button> <a href="/settings/lostpassword">Forgot your username or password?</a>
+    <p>Don‘t have a profile? <a href="/join">Sign up for FREE</a></p></form>`;
+  setup(LF, 'https://www.last.fm/login');
+  ok('last.fm: the login box is a login box', findLoginFields(document) && findLoginFields(document).pass.id === 'p');
+  ok('last.fm: the login box is NOT a new-password box', findNewPasswordFields(document) === null);
+  setup(LF.replace('Let me in!', 'Go'), 'https://www.last.fm/login');
+  ok('last.fm with a plain button: the profile switch line alone marks it a login', findNewPasswordFields(document) === null);
+  setup(LF.replace('Let me in!', 'Go').replace('Don‘t have a profile? ', ''), 'https://www.last.fm/login');
+  ok('a bare "Sign up" link inside a form on a /login URL is still a login', findNewPasswordFields(document) === null);
+  setup(`<form><input type="email" id="e"><input type="password" id="p"><button>Continue</button><p>Sign up for free</p></form>`, 'https://example.com/start');
+  ok('a lone box with only a "Sign up" word and no login evidence is still a signup', !!findNewPasswordFields(document));
 }
 
 console.log('\n' + (fail === 0 ? '✅ ALL AUTOFILL TESTS PASSED' : '❌ ' + fail + ' FAILED') + '  (' + pass + '/' + (pass + fail) + ')');

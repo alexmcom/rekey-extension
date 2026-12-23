@@ -1,5 +1,5 @@
 // Unit test for core.js — run with: node test-core.js
-import { randomSaltB64, deriveKey, encryptJSON, decryptJSON, genPassword, mask, commitRotation, seedVault, exportKeyB64, importKeyB64, sha1HexUpper, pwnedParts, countFromRange, newAccount, parseLoginsCsv, providerSecurityUrl, providerConnectionsUrl, findReusedPasswords, keystoneGroups, makeBackup, readBackup, scorePassword, passwordAgeDays, isStale, computeHealth, isExpired, filterAccounts, sortByRisk, breachedRotatable, newDek, wrapKey, unwrapKey, generateRecoveryKey, monogramFor, registrableDomain, dedupeAccounts, isSampleAccount, reconcileCapturedLogin, revertRotation, markReceiptVerified, pruneHistoryForAccount, markSuspect, adoptWorkingSecret, isOfferable, accountMatchesHost, linkLoginHost, referrerDomain, linkCandidate } from './core.js';
+import { randomSaltB64, deriveKey, encryptJSON, decryptJSON, genPassword, mask, commitRotation, seedVault, exportKeyB64, importKeyB64, sha1HexUpper, pwnedParts, countFromRange, newAccount, parseLoginsCsv, providerSecurityUrl, providerConnectionsUrl, findReusedPasswords, keystoneGroups, makeBackup, readBackup, scorePassword, passwordAgeDays, isStale, computeHealth, isExpired, filterAccounts, sortByRisk, breachedRotatable, newDek, wrapKey, unwrapKey, generateRecoveryKey, monogramFor, registrableDomain, dedupeAccounts, isSampleAccount, reconcileCapturedLogin, revertRotation, markReceiptVerified, pruneHistoryForAccount, markSuspect, adoptWorkingSecret, undoAdoptedSecret, UNDO_WINDOW_MS, isOfferable, accountMatchesHost, linkLoginHost, referrerDomain, linkCandidate, fillOffer, pickFillAccount } from './core.js';
 import { hostMatchesSite } from './recipes.js';
 
 let pass = 0, fail = 0;
@@ -100,6 +100,20 @@ ok('a freshly generated password is (almost certainly) absent from mock', countF
   const b2 = newAccount('spotify.com', 'two@x.com', 'p2');
   ok('same domain but different usernames stay separate', dedupeAccounts([b1, b2]).removed === 0);
 
+  // same root domain + same username but DIFFERENT passwords = two real logins, never merged
+  // (regression: weak.example.com and control.example.com silently overwrote example.com)
+  const c1 = newAccount('example.com', 'me@x.com', 'pwA');
+  const c2 = newAccount('weak.example.com', 'me@x.com', 'pwB');
+  const c3 = newAccount('control.example.com', 'me@x.com', 'pwC');
+  const dc = dedupeAccounts([c1, c2, c3]);
+  ok('different passwords on the same root domain are not merged', dc.removed === 0 && dc.accounts.length === 3);
+  ok('no saved password is lost by dedupe', ['pwA','pwB','pwC'].every((p) => dc.accounts.some((a) => a.secret === p)));
+  ok('subdomain sites are kept as typed when not merged', dc.accounts.some((a) => a.site === 'weak.example.com'));
+  // a blank-password copy still folds into the real entry
+  const d1 = newAccount('spotify.com', 'me@x.com', 'realpw');
+  const d2 = { ...newAccount('accounts.spotify.com', 'me@x.com', ''), secret: '' };
+  ok('a blank duplicate still merges into the real entry', dedupeAccounts([d1, d2]).removed === 1);
+
   // an SSO entry is never merged into a password entry for the same site
   const s1 = { ...newAccount('spotify.com', 'me@x.com', ''), authType: 'sso', provider: 'Google', secret: '' };
   const s2 = newAccount('spotify.com', 'me@x.com', 'realpw');
@@ -128,6 +142,10 @@ ok('a freshly generated password is (almost certainly) absent from mock', countF
   // next login had to use the OLD password → rotation never took → auto-restore old
   const reverted = reconcileCapturedLogin(updated, 'OLDpw');
   ok('login with the old password auto-restores it', reverted.verify === 'reverted' && reverted.secret === 'OLDpw' && reverted.prevSecret === undefined);
+
+  // 0.1.28: the new password was rejected (suspect), then the OLD one got you in → restored AND usable again
+  const rejectedThenOld = reconcileCapturedLogin({ ...markSuspect(updated), suspectAt: 1 }, 'OLDpw');
+  ok('rejected new password, old one works → old restored and no longer flagged rejected', rejectedThenOld.secret === 'OLDpw' && !rejectedThenOld.suspect && !rejectedThenOld.suspectAt && isOfferable(rejectedThenOld));
 
   // a different password works → user changed it themselves → adopt it
   const adopted = reconcileCapturedLogin(updated, 'THEIRownPw');
@@ -185,6 +203,26 @@ ok('a freshly generated password is (almost certainly) absent from mock', countF
   // sample accounts are never offered even when not suspect
   const sample = { ...newAccount('example.com', 'you@example.com', 'ghp_demo_x'), sample: true };
   ok('sample accounts are never offerable', isOfferable(sample) === false);
+}
+
+// 29 Sep 2026: the automatic update after a rejected password is undoable for a short window.
+{
+  const t0 = 1_000_000;
+  const sus = markSuspect(newAccount('typeracer.com', 'alex', 'OLDpw'));
+  const healed = adoptWorkingSecret(sus, 'NEWpw', t0);
+  ok('the heal keeps what it replaced for Undo', !!healed.undo && healed.undo.secret === 'OLDpw' && healed.undo.adopted === 'NEWpw' && healed.undo.suspect === true);
+  ok('the heal is still one account, not a duplicate', healed.id === sus.id);
+  const back = undoAdoptedSecret(healed, t0 + 60_000);
+  ok('Undo inside the window restores the old password and its suspect flag', !!back && back.secret === 'OLDpw' && back.suspect === true && !back.undo);
+  ok('Undo after the window does nothing', undoAdoptedSecret(healed, t0 + UNDO_WINDOW_MS + 1) === null);
+  ok('Undo refuses if the password changed again since', undoAdoptedSecret({ ...healed, secret: 'THIRDpw' }, t0 + 1000) === null);
+  ok('Undo on an account with nothing to undo does nothing', undoAdoptedSecret(newAccount('a.com', 'u', 'p'), t0) === null);
+  // a pending rotation's fallback survives an undo
+  const pend = { ...newAccount('bank.com', 'u', 'GENpw'), verify: 'pending', prevSecret: 'PROVENpw' };
+  const h2 = adoptWorkingSecret(pend, 'TYPEDpw', t0);
+  ok('the heal drops prevSecret on the live account', h2.prevSecret === undefined);
+  const b2 = undoAdoptedSecret(h2, t0 + 1);
+  ok('Undo brings back the pending rotation and its proven fallback', b2.secret === 'GENpw' && b2.verify === 'pending' && b2.prevSecret === 'PROVENpw');
 }
 
 // Cross-domain auth linking (user-confirmed): loginHosts + referrer-hinted link suggestions.
@@ -362,6 +400,69 @@ ok('bulk targets only breached + rotatable accounts', bulk.length === 2 && bulk.
   ok('recovery key still works after master-password change',
     JSON.stringify(await decryptJSON(await unwrapKey(await deriveKey(recKey, rSalt), recWrap), vaultBlob)) === JSON.stringify(theVault));
 }
+
+
+// ── R2. secure.royalbank.com, 27 Aug 2026 ─────────────────────────────────────
+// Rekey filled a 20-character password the bank had never accepted (POST /sgw5/idp/signin -> 400)
+// while the 13-character password that worked sat in prevSecret. A pending rotation must hand the
+// proven password to the page alongside the unproven one.
+{
+  const pendingAcct = { site: 'royalbank.com', username: 'me', secret: 'NEW-never-confirmed', prevSecret: 'old-one-that-works', verify: 'pending' };
+  const o = fillOffer(pendingAcct);
+  ok('a pending rotation is flagged pending at fill time', o.pending === true);
+  ok('the unproven password is still offered first', o.secret === 'NEW-never-confirmed');
+  ok('the password that actually worked travels with it', o.altSecret === 'old-one-that-works');
+}
+{
+  const o = fillOffer({ site: 'royalbank.com', username: 'me', secret: 'proven', verify: 'ok', prevSecret: 'ancient' });
+  ok('a confirmed password offers no fallback', o.pending === false && o.altSecret === undefined);
+}
+{
+  const o = fillOffer({ site: 'x.com', secret: 'only-one', verify: 'pending' });
+  ok('a pending rotation with no previous password offers no fallback', o.pending === false && o.altSecret === undefined);
+}
+{
+  const o = fillOffer({ site: 'x.com', secret: 'same', prevSecret: 'same', verify: 'pending' });
+  ok('an identical prevSecret is not offered as an alternative', o.pending === false);
+}
+{
+  ok('fillOffer of nothing is null', fillOffer(null) === null);
+}
+
+// 0.1.40: last.fm, 4 Dec 2026. Two copies, the first without a username, and the username box stayed empty.
+{
+  const nameless = { site: 'last.fm', username: '', secret: 'pw-A', addedAt: '2026-11-01T00:00:00Z' };
+  const named = { site: 'last.fm', username: 'alexlast', secret: 'pw-A', addedAt: '2026-10-01T00:00:00Z' };
+  const r = pickFillAccount([nameless, named]);
+  ok('nameless copy with the same password borrows the username', r.username === 'alexlast' && r.acct.secret === 'pw-A');
+}
+{
+  const oldNamed = { site: 'last.fm', username: 'alexlast', secret: 'old', addedAt: '2026-01-01T00:00:00Z' };
+  const newNameless = { site: 'last.fm', username: '', secret: 'new', addedAt: '2026-12-01T00:00:00Z' };
+  const r = pickFillAccount([oldNamed, newNameless]);
+  ok('newest password wins, username taken from the only name on the site', r.acct.secret === 'new' && r.username === 'alexlast');
+}
+{
+  const a = { site: 'x.com', username: 'a', secret: '1', addedAt: '2026-12-01T00:00:00Z' };
+  const b = { site: 'x.com', username: 'b', secret: '2', addedAt: '2026-01-01T00:00:00Z', verify: 'ok' };
+  const r = pickFillAccount([a, b]);
+  ok('a confirmed password beats a newer unconfirmed one', r.acct === b && r.username === 'b');
+}
+{
+  const a = { site: 'x.com', username: 'a', secret: '1' };
+  const b = { site: 'x.com', username: 'b', secret: '2' };
+  const c = { site: 'x.com', username: '', secret: '3', addedAt: '2026-12-01T00:00:00Z' };
+  const r = pickFillAccount([a, b, c]);
+  ok('two different usernames on the site: never guess one for a nameless copy', r.acct === c && r.username === '');
+}
+{
+  const a = { site: 'x.com', username: '', secret: '1' };
+  const b = { site: 'x.com', username: 'me', secret: '1' };
+  ok('equal copies: the one with a username wins outright', pickFillAccount([a, b]).acct === b);
+  ok('single copy is returned as is', pickFillAccount([b]).acct === b && pickFillAccount([b]).username === 'me');
+  ok('no copies is null', pickFillAccount([]) === null);
+}
+
 
 console.log('\n' + (fail === 0 ? '✅ ALL CORE TESTS PASSED' : '❌ ' + fail + ' FAILED') + '  (' + pass + '/' + (pass + fail) + ')');
 process.exit(fail === 0 ? 0 : 1);

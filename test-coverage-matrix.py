@@ -14,7 +14,9 @@ kind, rendered as real pages, run against the SHIPPING autofill-core and capture
 Chromium. Output is a scorecard, so coverage is a number that can be watched instead of a feeling.
 
 WHAT IS ASSERTED PER PAGE
-    detect   the right fields are found (a login is fillable, a change form is left alone)
+    detect   the right fields are found (a login is fillable, a change form is not offered a
+             generated password for its CURRENT box)
+    change   a change form is recognised as one, so the password saved there reaches the vault
     fill     the password lands AND the page's own model registers it
     capture  submitting produces exactly one credential, with the right username, and a
              change-password form produces none
@@ -161,7 +163,14 @@ async ([user, secret]) => {
 
   const login = af.findLoginFields(document);
   const fresh = af.findNewPasswordFields(document);
-  const out = { foundLogin: !!(login && login.pass), foundNew: !!(fresh && fresh.newPass) };
+  const chg = cc.findChangePasswordForm(document);
+  const out = {
+    foundLogin: !!(login && login.pass),
+    foundNew: !!(fresh && fresh.newPass),
+    // A change form must be found AND its new-password box must not be the current one, which
+    // is the whole safety property: Rekey may fill the new box, never the current box (F3).
+    foundChange: !!(chg && chg.current && chg.newPass && chg.newPass !== chg.current),
+  };
 
   const target = (login && login.pass) || (fresh && fresh.newPass) || null;
   if (target) {
@@ -184,6 +193,10 @@ def expectations(kind, container):
         # On a change screen, finding the current-password box is fine and useful. What must not
         # happen is offering a GENERATED password for it (the F3 bug) or capturing a credential.
         "should_detect": None if kind == "change" else True,
+        # ...but the change form itself must now be RECOGNISED, so the password the user saves
+        # there reaches the vault. Before Aug 13 2026 nothing owned this shape and the change
+        # was lost silently (Alex, Spotify).
+        "should_find_change": kind == "change",
         "should_offer_new": kind in ("signup", "reset"),
         "should_capture": kind in ("login", "signup", "reset"),
         "reachable_today": reachable,
@@ -256,6 +269,7 @@ async def run(chunk=None, chunks=None):
                                   else bool(detected) == exp["should_detect"]),
                     "fill_ok": (bool(r.get("filled")) and model_ok) if exp["should_detect"] else True,
                     "capture_ok": bool(cap_ok),
+                    "change_ok": bool(r.get("foundChange")) == exp["should_find_change"],
                     "reachable_today": exp["reachable_today"],
                 })
             await browser.close()
@@ -266,13 +280,13 @@ async def run(chunk=None, chunks=None):
 
 def report(results):
     total = len(results)
-    full = [r for r in results if r["detect_ok"] and r["fill_ok"] and r["capture_ok"]]
+    full = [r for r in results if r["detect_ok"] and r["fill_ok"] and r["capture_ok"] and r["change_ok"]]
     print("\n=== COVERAGE MATRIX ===")
     print(f"{len(full)}/{total} page shapes fully handled  ({100*len(full)//max(total,1)}%)\n")
 
     def rate(key, value):
         rows = [r for r in results if r[key] == value]
-        good = [r for r in rows if r["detect_ok"] and r["fill_ok"] and r["capture_ok"]]
+        good = [r for r in rows if r["detect_ok"] and r["fill_ok"] and r["capture_ok"] and r["change_ok"]]
         return len(good), len(rows)
 
     for axis, values in (("container", CONTAINERS), ("markup", MARKUP), ("submit", SUBMIT),
@@ -284,11 +298,12 @@ def report(results):
             print(f"  {v:<14} {g:>3}/{n:<3} {bar}")
         print()
 
-    fails = [r for r in results if not (r["detect_ok"] and r["fill_ok"] and r["capture_ok"])]
+    fails = [r for r in results if not (r["detect_ok"] and r["fill_ok"] and r["capture_ok"] and r["change_ok"])]
     by_stage = {
         "detect": len([r for r in fails if not r["detect_ok"]]),
         "fill": len([r for r in fails if r["detect_ok"] and not r["fill_ok"]]),
         "capture": len([r for r in fails if r["detect_ok"] and r["fill_ok"] and not r["capture_ok"]]),
+        "change": len([r for r in fails if r["detect_ok"] and r["fill_ok"] and r["capture_ok"] and not r["change_ok"]]),
     }
     print("FAILURES BY STAGE:", json.dumps(by_stage))
     with open(os.path.join(OUT_DIR, "coverage-matrix-results.json"), "w") as f:

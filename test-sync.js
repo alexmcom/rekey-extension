@@ -48,6 +48,27 @@ const ok = (l, c) => { console.log((c ? 'PASS ' : 'FAIL ') + l); c ? pass++ : fa
   ok('history unioned without dupes, newest first', m.history.length === 2 && m.history[0].id === 'r2');
 }
 
+// 5b. 0.1.47: edits that are not password changes, and fields this version doesn't know.
+{
+  const base = { id: 'a1', site: 'x.com', username: 'old', secret: 's', addedAt: '2026-01-01', lastRotated: '2026-02-01' };
+  const m = mergeVaults({ accounts: [base], history: [] }, { accounts: [{ ...base, username: 'new', updatedAt: '2026-03-01' }], history: [], extra: 1 });
+  ok('a newer username edit on the other device wins', m.accounts[0].username === 'new');
+  ok('unknown vault fields from the other device survive', m.extra === 1);
+  const n = mergeVaults({ accounts: [{ ...base, secret: 'NEW', lastRotated: '2026-04-01' }], history: [] }, { accounts: [{ ...base, updatedAt: '2026-03-01' }], history: [] });
+  ok('a newer password change still beats an older edit', n.accounts[0].secret === 'NEW');
+}
+
+// 5c. 0.1.48: cards and notes, trash, and nobody's password lost when two devices change it.
+{
+  const a = { id: 'a1', site: 'x.com', secret: 'ONE', addedAt: '2026-01-01' };
+  const m = mergeVaults({ accounts: [{ ...a, secret: 'TWO', lastRotated: '2026-02-01' }], items: [{ id: 'i1', title: 'old', updatedAt: '2026-01-01' }], history: [] },
+    { accounts: [{ ...a, secret: 'THREE', lastRotated: '2026-03-01' }], items: [{ id: 'i1', title: 'new', updatedAt: '2026-02-01' }, { id: 'i2', title: 'b' }], trash: [{ id: 't1' }], deleted: ['i2'], history: [] });
+  ok('both devices changed it: newest is current, the other is in the old passwords', m.accounts[0].secret === 'THREE' && m.accounts[0].past.some((p) => p.secret === 'TWO'));
+  ok('cards and notes merge like logins', m.items.length === 1 && m.items[0].title === 'new');
+  ok('trash comes across', m.trash.length === 1);
+  ok('a vault without cards keeps its old shape', !('items' in mergeVaults({ accounts: [a], history: [] }, { accounts: [a], history: [] })));
+}
+
 // 6. vaultChanged detects a real change and ignores a no-op.
 {
   const a = { accounts: [{ id: 'a1', secret: 'x', status: 'safe', username: 'u', site: 's', verify: 'ok' }], deleted: [] };

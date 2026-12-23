@@ -24,16 +24,18 @@ import {
   computeHealth, findReusedPasswords, makeBackup, monogramFor,
 } from './core.js';
 import { changePasswordUrlForSite } from './recipes.js';
+import { deriveAuthHash, stampChanges } from './sync.js';
+import { h, icon, ask, toast, copy, avatar, plural, applyTheme } from './ui.js';
+import { problems, remove, restore, hasPassword } from './vault-model.js';
+import {
+  twofaSummary, codeForAccount, attachTotp, attachRecoveryCodes, twofaPolicyFor,
+  parseRecoveryCodes, parseOtpauth, looksLikeBase32Secret,
+} from './twofa-core.js';
 
 const REVEAL_MS = 30000;     // a revealed password re-hides itself after this long
 const LOCK_POLL_MS = 15000;  // how often we re-check the auto-lock clock
 
-// Inline SVG rather than emoji: an extension page cannot rely on a system emoji font being
-// present, and a missing glyph renders as a tofu box, which on a password manager reads as broken.
-const SVG = (d) => `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
-const ICON_EYE = SVG('<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>');
-const ICON_EYE_OFF = SVG('<path d="M17.9 17.9A10.1 10.1 0 0112 20C5 20 1 12 1 12a18.5 18.5 0 015.1-5.9M9.9 4.2A9.1 9.1 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.2 3.2m-6.7-1.1a3 3 0 11-4.2-4.2"/><line x1="1" y1="1" x2="23" y2="23"/>');
-const ICON_COPY = SVG('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/>');
+const ICON_EYE = icon('eye', 18).outerHTML, ICON_EYE_OFF = icon('off', 18).outerHTML, ICON_COPY = icon('copy', 18).outerHTML;
 
 const local = {
   get: (k) => new Promise((r) => chrome.storage.local.get(k, (o) => r(o[k]))),
@@ -53,7 +55,9 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
 let key = null;
 let vault = null;              // { accounts, history }
 let reused = new Set();
+let probs = new Map();        // what is wrong with each login, in words (vault-model.js)
 const revealed = new Map();    // accountId -> timeout id
+const totpTimers = new Map();  // accountId -> interval id for a revealed 2FA code
 const selected = new Set();
 let rowRefs = [];              // { a, txt, eye } for the currently rendered password rows
 let sortKey = 'risk';
@@ -63,15 +67,16 @@ let query = '';
 let lockTimer = null;
 
 // ============================ boot ============================
+applyTheme();
 init();
 
 async function init() {
   wireStaticHandlers();
   const meta = await local.get('meta');
   if (!meta) {
-    $('lockTitle').textContent = 'No vault on this browser yet';
-    $('lockSub').textContent = 'Open the Rekey popup to create one first.';
-    $('mp').classList.add('hidden');
+    $('lockTitle').textContent = 'No vault here yet';
+    $('lockSub').textContent = 'Click the Rekey icon in your toolbar to create one.';
+    $('mp').parentElement.classList.add('hidden');
     $('unlockBtn').classList.add('hidden');
     return;
   }
@@ -112,10 +117,12 @@ async function doUnlock() {
     const { exportKeyB64 } = await import('./core.js');
     await session.set('sk', await exportKeyB64(key));
     await session.set('unlockedAt', Date.now());
+    // 0.1.48: so sync keeps working when the vault was opened from this page instead of the popup.
+    try { const c = await local.get('sync'); if (c && c.email) await session.set('ah', await deriveAuthHash(mp, c.email)); } catch (_) {}
     $('mp').value = '';
     openApp();
   } catch (_) {
-    $('lockErr').textContent = 'That master password did not work.';
+    $('lockErr').textContent = "That's not the master password for this vault.";
     key = null; vault = null;
   } finally {
     $('unlockBtn').disabled = false;
@@ -135,14 +142,19 @@ function openApp() {
 function lockNow(reason) {
   revealed.forEach((t) => clearTimeout(t));
   revealed.clear();
+  stopTotpTimers();
+  // The 2FA box can be sitting open with a pasted seed in it. Locking has to empty it too,
+  // otherwise the one control that handles raw secret material survives the lock.
+  $('tfaSave').textContent = 'Save';
+  closeTfaModal();
   selected.clear();
   key = null; vault = null;
   $('rows').replaceChildren();
   $('stats').replaceChildren();
   $('app').classList.add('hidden');
   $('lockOverlay').classList.remove('hidden');
-  $('lockTitle').textContent = 'Vault locked';
-  $('lockSub').textContent = reason || 'Enter your master password to view your accounts.';
+  $('lockTitle').textContent = 'Unlock your vault'; openSide(null);
+  $('lockSub').textContent = reason || 'Every login on one page.';
   $('mp').value = '';
   if (lockTimer) { clearInterval(lockTimer); lockTimer = null; }
   session.remove('sk');
@@ -178,7 +190,8 @@ document.addEventListener('visibilitychange', async () => {
 
 // ============================ derived rows ============================
 function rowsFor() {
-  const accounts = vault ? vault.accounts : [];
+  const accounts = vault ? vault.accounts.filter((a) => !a.archived) : []; // archived logins are under Settings
+  probs = problems(accounts);
   reused = findReusedPasswords(accounts);
 
   let list = accounts.filter((a) => {
@@ -186,7 +199,7 @@ function rowsFor() {
       case 'breached': return a.status === 'breached';
       case 'reused':   return reused.has(a.id);
       case 'weak':     return isPassword(a) && a.secret && scorePassword(a.secret).score <= 1;
-      case 'stale':    return isPassword(a) && isStale(a);
+      case 'stale':    return isPassword(a) && isStale(a, 365);
       case 'sso':      return a.authType === 'sso' || a.authType === 'passkey';
       default:         return true;
     }
@@ -217,29 +230,29 @@ const isPassword = (a) => !a.authType || a.authType === 'password';
 // ============================ render ============================
 function render() {
   if (!vault) return;
-  const all = vault.accounts;
+  const all = vault.accounts.filter((a) => !a.archived);
   const h = computeHealth(all);
 
   // stat chips double as filters
   const chips = [
     ['all', 'All', h.total, ''],
-    ['breached', 'Breached', h.breached, 'risk'],
+    ['breached', 'Leaked', h.breached, 'risk'],
     ['reused', 'Reused', h.reused, 'warnc'],
     ['weak', 'Weak', h.weak, 'warnc'],
-    ['stale', 'Over 90 days', h.stale, ''],
-    ['sso', 'SSO / passkey', h.sso + h.passkey, ''],
+    ['stale', 'Over a year', all.filter((a) => isPassword(a) && isStale(a, 365)).length, ''],
+    ['sso', 'No password', h.sso + h.passkey, ''],
   ];
   $('stats').replaceChildren(...chips.map(([id, label, n, cls]) => {
     const b = document.createElement('button');
     b.className = 'chip ' + cls;
     b.setAttribute('aria-pressed', String(filter === id));
-    b.innerHTML = `<span class="n">${n}</span> ${esc(label)}`;
+    b.innerHTML = `${esc(label)} <span class="n${n ? '' : ' z'}">${n}</span>`;
     b.addEventListener('click', () => { filter = id; selected.clear(); render(); });
     return b;
   }));
 
   const list = rowsFor();
-  $('countLbl').textContent = `${all.length} account${all.length === 1 ? '' : 's'}`;
+  $('countLbl').textContent = plural(all.length, 'login');
 
   // sort indicators
   document.querySelectorAll('th.sortable').forEach((th) => {
@@ -252,8 +265,9 @@ function render() {
   // Re-rendering destroys the old cells, so any reveal timers pointing at them are dead weight.
   revealed.forEach((t) => clearTimeout(t));
   revealed.clear();
+  stopTotpTimers();
   rowRefs = [];
-  $('revealAll').textContent = 'Reveal all';
+  $('revealAll').textContent = 'Show all';
 
   const tbody = $('rows');
   tbody.replaceChildren(...list.map(buildRow));
@@ -262,8 +276,8 @@ function render() {
   $('empty').classList.toggle('hidden', !none);
   if (none) {
     $('emptyMsg').textContent = all.length === 0
-      ? 'This vault has no accounts yet. Sign in somewhere and Rekey will offer to save it.'
-      : 'No accounts match this filter.';
+      ? 'Sign in to a site and Rekey offers to save it.'
+      : 'Nothing matches.';
   }
   renderBulk();
   $('ckAll').checked = list.length > 0 && list.every((a) => selected.has(a.id));
@@ -293,13 +307,11 @@ function buildRow(a) {
 
   // site
   const tdSite = document.createElement('td');
-  tdSite.innerHTML =
-    `<div class="site"><div class="mono-av" style="background:${mg.bg}">${esc(mg.letter)}</div>` +
-    `<span class="sitename">${esc(a.site)}</span></div>`;
+  tdSite.append(h('button.site', { type: 'button', title: 'Open ' + (a.title || a.site), onclick: () => openSide('item=' + a.id) }, avatar(a), h('span.sitename', {}, a.title || a.site)));
 
   // username
   const tdUser = document.createElement('td');
-  tdUser.innerHTML = `<span class="user" title="${esc(a.username)}">${esc(a.username || '—')}</span>`;
+  tdUser.innerHTML = `<span class="user" title="${esc(a.username)}">${esc(a.username || '')}</span>`;
 
   // password: dots until explicitly revealed
   const tdPw = document.createElement('td');
@@ -309,65 +321,247 @@ function buildRow(a) {
     const box = document.createElement('div'); box.className = 'pw';
     const txt = document.createElement('span'); txt.className = 'pwtext'; txt.textContent = '••••••••••';
     const eye = document.createElement('button');
-    eye.className = 'icobtn'; eye.title = 'Reveal'; eye.innerHTML = ICON_EYE;
+    eye.className = 'icobtn'; eye.title = 'Show'; eye.innerHTML = ICON_EYE;
     eye.addEventListener('click', () => toggleReveal(a, txt, eye));
     const cp = document.createElement('button');
     cp.className = 'icobtn'; cp.title = 'Copy password'; cp.innerHTML = ICON_COPY;
-    cp.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(a.secret); toast('Password copied to the clipboard'); }
-      catch (_) { toast('Could not reach the clipboard'); }
-    });
+    cp.addEventListener('click', () => copy(a.secret, 'Password'));
     box.append(txt, eye, cp);
     tdPw.appendChild(box);
     rowRefs.push({ a, txt, eye });
   }
 
+  // 2FA
+  const tdTfa = buildTfaCell(a);
+
   // strength
   const tdStr = document.createElement('td');
-  if (sc) {
-    const colors = ['var(--danger)', 'var(--danger)', 'var(--warn)', 'var(--ok)', 'var(--ok)'];
-    tdStr.innerHTML =
-      `<div class="bar"><i style="width:${(sc.score / 4) * 100}%;background:${colors[sc.score]}"></i></div>` +
-      `<span class="slab">${esc(sc.label)}</span>`;
-  } else {
-    tdStr.innerHTML = '<span class="slab">—</span>';
-  }
+  if (sc) tdStr.append(h('span.slab.' + ['bad', 'bad', 'mid', 'good', 'good'][sc.score], {}, sc.label));
 
   // status tags
   const tdSt = document.createElement('td');
-  const tags = [];
-  if (a.status === 'breached') tags.push(`<span class="tag t-breach">breached${a.breachCount ? ' ×' + a.breachCount : ''}</span>`);
-  if (a.suspect) tags.push('<span class="tag t-susp">looks wrong</span>');
-  if (reused.has(a.id)) tags.push('<span class="tag t-reuse">reused</span>');
-  if (sc && sc.score <= 1) tags.push('<span class="tag t-weak">weak</span>');
-  if (isPassword(a) && isStale(a)) tags.push('<span class="tag t-stale">over 90 days</span>');
-  if (!isPassword(a)) tags.push(`<span class="tag t-sso">${a.authType === 'passkey' ? 'passkey' : 'SSO'}</span>`);
-  if (!tags.length) tags.push('<span class="tag t-ok">no issues found</span>');
+  const tags = [], why = probs.get(a.id) || [], cls = { leaked: 't-breach', rejected: 't-susp', reused: 't-reuse', weak: 't-weak', draft: 't-weak' };
+  for (const w of why) tags.push(`<span class="tag ${cls[w.kind]}">${esc(w.short)}</span>`);
+  if (!tags.length) tags.push(`<span class="tag">${isPassword(a) ? 'nothing to fix' : 'no password to check'}</span>`);
   tdSt.innerHTML = tags.join('');
 
   // age
   const tdAge = document.createElement('td');
-  tdAge.innerHTML = `<span class="age">${age == null ? '—' : age === 0 ? 'today' : age + ' day' + (age === 1 ? '' : 's') + ' ago'}</span>`;
+  tdAge.innerHTML = `<span class="age">${age == null ? '' : age === 0 ? 'today' : age + ' day' + (age === 1 ? '' : 's') + ' ago'}</span>`;
 
   // actions
   const tdAct = document.createElement('td');
   const acts = document.createElement('div'); acts.className = 'rowacts';
-  const url = trustedChangeUrl(a);
-  if (url) {
+  if (pw) {
     const open = document.createElement('button');
     open.className = 'btn sm'; open.textContent = 'Change';
-    open.title = 'Open this site\'s change-password page';
-    open.addEventListener('click', () => chrome.tabs.create({ url }));
+    open.title = 'Make a new password for this site';
+    open.addEventListener('click', () => openSide('change=' + a.id));
     acts.appendChild(open);
   }
+  const tfaBtn = document.createElement('button');
+  tfaBtn.className = 'btn sm'; tfaBtn.textContent = 'Codes';
+  tfaBtn.title = 'Save a setup code or recovery codes for this account';
+  tfaBtn.addEventListener('click', () => openTfaModal(a));
+  acts.appendChild(tfaBtn);
+
   const del = document.createElement('button');
-  del.className = 'btn sm danger'; del.textContent = 'Remove';
+  del.className = 'btn sm danger'; del.textContent = 'Delete';
   del.addEventListener('click', () => removeAccounts([a.id]));
   acts.appendChild(del);
   tdAct.appendChild(acts);
 
-  tr.append(tdCk, tdSite, tdUser, tdPw, tdStr, tdSt, tdAge, tdAct);
+  tr.append(tdCk, tdSite, tdUser, tdPw, tdTfa, tdStr, tdSt, tdAge, tdAct);
   return tr;
+}
+
+// ============================ 2FA cell ============================
+// Three states, and the difference between them is the whole policy made visible:
+//   * nothing stored                  → a dash
+//   * a seed Rekey may generate from  → dots, revealed on click, with a countdown
+//   * a critical account              → "on your device" and the recovery-code count only,
+//     because Rekey refuses to hold the generator for accounts you cannot afford to lose
+//
+// Same rule as the password column: nothing secret enters the DOM until the user asks, and it
+// leaves again on a timer. The code is never autofilled anywhere, only shown to be copied.
+function buildTfaCell(a) {
+  const td = document.createElement('td');
+  const s = twofaSummary(a);
+
+  if (!s.hasSeed && !s.hasCodes) {
+    td.innerHTML = '';
+    return td;
+  }
+
+  const box = document.createElement('div');
+  box.className = 'tfa';
+
+  if (s.hasSeed && s.canGenerate) {
+    const code = document.createElement('span');
+    code.className = 'tfacode';
+    code.textContent = '••• •••';
+    const left = document.createElement('span');
+    left.className = 'tfaleft';
+
+    const eye = document.createElement('button');
+    eye.className = 'icobtn'; eye.title = 'Show the current code'; eye.innerHTML = ICON_EYE;
+    eye.addEventListener('click', () => toggleTotp(a, code, left, eye));
+
+    const cp = document.createElement('button');
+    cp.className = 'icobtn'; cp.title = 'Copy the current code'; cp.innerHTML = ICON_COPY;
+    cp.addEventListener('click', async () => {
+      try {
+        const c = await codeForAccount(a);
+        if (!c) { toast('No code available for this account'); return; }
+        await copy(c, 'Login code');
+      } catch (_) { toast('Could not generate a code for this account'); }
+    });
+
+    box.append(code, left, eye, cp);
+  } else if (s.hasSeed) {
+    // A seed exists but policy says do not generate. Say so rather than showing a dead control.
+    box.innerHTML = '<span class="tag t-offdev">generator off</span>';
+  } else {
+    box.innerHTML = '<span class="tag t-offdev">on your device</span>';
+  }
+
+  if (s.hasCodes) {
+    const tag = document.createElement('span');
+    tag.className = 'tag ' + (s.low ? 't-codes-low' : 't-codes');
+    tag.textContent = s.remaining + ' of ' + s.total + ' codes';
+    tag.title = s.low
+      ? 'Running low. Visit the site and generate a fresh set of recovery codes.'
+      : 'Recovery codes saved for this account.';
+    box.appendChild(tag);
+  }
+
+  td.appendChild(box);
+  return td;
+}
+
+// ============================ 2FA dialog ============================
+// One box that takes whatever the site gave you: the otpauth:// setup code behind the QR, a
+// hand-typed manual-entry secret, a block of recovery codes, or a paste containing both. Asking
+// the user to know which of those things they are holding would be asking them to do our job.
+let tfaTarget = null;
+let tfaForce = false;
+
+function openTfaModal(a) {
+  tfaTarget = a;
+  tfaForce = false;
+  const policy = twofaPolicyFor(a);
+  $('tfaTitle').textContent = 'Two-factor details for ' + a.site;
+  $('tfaSub').textContent = policy.canGenerate
+    ? 'Rekey can hold the setup code for this account and show you a fresh code when you need one.'
+    : policy.reason;
+  const note = $('tfaNote');
+  note.className = 'modalnote' + (policy.canGenerate ? '' : ' warn');
+  note.textContent = policy.canGenerate
+    ? 'Codes are shown when you ask and hidden again shortly after. Rekey never fills a code into a page for you.'
+    : 'Recovery codes will still be saved. Only the code generator is declined.';
+  $('tfaInput').value = '';
+  $('tfaModal').classList.remove('hidden');
+  $('tfaInput').focus();
+}
+
+function closeTfaModal() {
+  tfaTarget = null;
+  tfaForce = false;
+  $('tfaInput').value = '';
+  $('tfaModal').classList.add('hidden');
+}
+
+async function saveTfa() {
+  if (!tfaTarget) return;
+  const text = $('tfaInput').value;
+  if (!text.trim()) { toast('Nothing to save'); return; }
+
+  const idx = vault.accounts.findIndex((x) => x.id === tfaTarget.id);
+  if (idx === -1) { closeTfaModal(); return; }
+
+  let acct = vault.accounts[idx];
+  const done = [];
+
+  // A seed can arrive as a full otpauth URI anywhere in the paste, or as a lone base32 line.
+  const uriMatch = text.match(/otpauth:\/\/\S+/i);
+  const loneSecret = !uriMatch && text.trim().split(/\s+/).length <= 6 && looksLikeBase32Secret(text.replace(/\s+/g, ''))
+    ? text.replace(/\s+/g, '') : null;
+  const seedInput = uriMatch ? uriMatch[0] : loneSecret;
+
+  if (seedInput && (uriMatch ? parseOtpauth(uriMatch[0]) : true)) {
+    const r = attachTotp(acct, seedInput, { force: tfaForce });
+    if (r.ok) { acct = r.account; done.push('setup code'); }
+    else if (r.needsConfirm) {
+      // Do not slip past a refusal. The user gets the reason and has to ask a second time.
+      tfaForce = true;
+      const note = $('tfaNote');
+      note.className = 'modalnote warn';
+      note.textContent = r.reason + ' Press Save again to store it here anyway.';
+      $('tfaSave').textContent = 'Store it anyway';
+      return;
+    } else { toast(r.reason); return; }
+  }
+
+  // Recovery codes, but never the seed line itself masquerading as one.
+  const codeText = seedInput ? text.replace(seedInput, ' ') : text;
+  if (parseRecoveryCodes(codeText).length >= 2) {
+    const r = attachRecoveryCodes(acct, codeText, { source: acct.site });
+    if (r.ok) { acct = r.account; done.push('recovery codes'); }
+  }
+
+  if (!done.length) { toast('Could not find a setup code or recovery codes in that text'); return; }
+
+  vault.accounts[idx] = { ...acct, updatedAt: new Date().toISOString() };
+  await persist();
+  $('tfaSave').textContent = 'Save';
+  closeTfaModal();
+  render();
+  toast('Saved ' + done.join(' and ') + ' for ' + acct.site);
+}
+
+function stopTotpTimers() {
+  totpTimers.forEach((t) => clearInterval(t));
+  totpTimers.clear();
+}
+
+// Show the live code, refreshing it as the window rolls over, and re-hide on the same
+// REVEAL_MS timer the password column uses.
+function toggleTotp(a, codeEl, leftEl, eye) {
+  const hide = () => {
+    const t = totpTimers.get(a.id);
+    if (t) clearInterval(t);
+    totpTimers.delete(a.id);
+    codeEl.textContent = '••• •••';
+    codeEl.classList.remove('shown');
+    leftEl.textContent = '';
+    leftEl.classList.remove('soon');
+    eye.innerHTML = ICON_EYE; eye.title = 'Show the current code';
+  };
+
+  if (totpTimers.has(a.id)) { hide(); return; }
+
+  const startedAt = Date.now();
+  const tick = async () => {
+    try {
+      const c = await codeForAccount(a);
+      if (!c) { hide(); return; }
+      const s = twofaSummary(a);
+      // Group as 3+3 (or 4+4): people read and retype these, and grouping halves the errors.
+      codeEl.textContent = c.length === 6 ? c.slice(0, 3) + ' ' + c.slice(3)
+        : c.length === 8 ? c.slice(0, 4) + ' ' + c.slice(4) : c;
+      codeEl.classList.add('shown');
+      leftEl.textContent = s.secondsLeft == null ? '' : s.secondsLeft + 's';
+      leftEl.classList.toggle('soon', s.secondsLeft != null && s.secondsLeft <= 5);
+      if (Date.now() - startedAt >= REVEAL_MS) hide();
+    } catch (_) {
+      hide();
+      toast('Rekey does not generate codes for this account');
+    }
+  };
+
+  eye.innerHTML = ICON_EYE_OFF; eye.title = 'Hide';
+  totpTimers.set(a.id, setInterval(tick, 1000));
+  tick();
 }
 
 // Never guess a change URL. Learned value first, then the curated recipe list, else nothing —
@@ -384,7 +578,7 @@ function toggleReveal(a, txt, eye) {
     revealed.delete(a.id);
     txt.textContent = '••••••••••';
     txt.classList.remove('shown');
-    eye.innerHTML = ICON_EYE; eye.title = 'Reveal';
+    eye.innerHTML = ICON_EYE; eye.title = 'Show';
   } else {
     txt.textContent = a.secret;
     txt.classList.add('shown');
@@ -392,7 +586,7 @@ function toggleReveal(a, txt, eye) {
     revealed.set(a.id, setTimeout(() => {
       txt.textContent = '••••••••••';
       txt.classList.remove('shown');
-      eye.innerHTML = ICON_EYE; eye.title = 'Reveal';
+      eye.innerHTML = ICON_EYE; eye.title = 'Show';
       revealed.delete(a.id);
     }, REVEAL_MS));
   }
@@ -405,24 +599,61 @@ function renderBulk() {
   if (n) $('bulkLbl').textContent = `${n} selected`;
 }
 
-async function removeAccounts(ids) {
-  const n = ids.length;
-  if (!confirm(`Remove ${n} account${n === 1 ? '' : 's'} from this vault? The password itself is not changed on the site.`)) return;
-  const set = new Set(ids);
-  vault.accounts = vault.accounts.filter((a) => !set.has(a.id));
-  if (Array.isArray(vault.history)) vault.history = vault.history.filter((r) => !set.has(r.accountId));
-  ids.forEach((id) => selected.delete(id));
-  await persist();
-  render();
-  toast(`Removed ${n} account${n === 1 ? '' : 's'}`);
+function removeAccounts(ids) {
+  const n = ids.length, one = n === 1 && vault.accounts.find((a) => a.id === ids[0]);
+  ask({ title: one ? `Delete ${one.site}?` : `Delete ${plural(n, 'login')}?`, body: 'It goes to the trash for 30 days. Nothing changes on the site itself.', go: 'Delete', cls: 'bad', run: async () => {
+    const gone = ids.map((id) => remove(vault, id)).filter(Boolean); ids.forEach((id) => selected.delete(id)); await persist(); render(); // marks them deleted for the other devices too
+    toast(`${plural(gone.length, 'login')} deleted`, 'Undo', async () => { gone.forEach((t) => restore(vault, t)); await persist(); render(); });
+  } });
 }
 
+// One login, the generator or the settings, next to the table. It is the pop-up itself, so there is one
+// set of screens to keep right, and it follows the same lock.
+function openSide(where) {
+  $('side').classList.toggle('hidden', !where); const f = $('panel');
+  if (!where) { f.src = 'about:blank'; return; } f.src = 'popup.html?side#' + where + '&' + Date.now();
+}
+
+let lastOwnBlob = ''; // the exact blob this tab last wrote, so it does not reload its own save
 async function persist() {
-  await local.set('vault', await encryptJSON(key, vault));
+  const was = await local.get('vault'); try { stampChanges((await decryptJSON(key, was)).accounts, vault); } catch (_) {}
+  const blob = await encryptJSON(key, vault);
+  lastOwnBlob = JSON.stringify(blob);
+  await local.set('vault', blob);
+}
+
+// 0.1.18 (15 Nov 2026): this tab used to read the vault once and never again. An account added
+// in the popup (or saved by the background capture) while this tab was open did not appear here,
+// and the next edit made in this tab wrote the old copy back over it, so the new account vanished.
+// Now any vault change made elsewhere is re-read and re-drawn straight away.
+if (chrome.storage.onChanged) {
+  chrome.storage.onChanged.addListener(async (changes, areaName) => {
+    if (areaName !== 'local' || !changes.vault || !changes.vault.newValue) return;
+    if (!key || !vault || JSON.stringify(changes.vault.newValue) === lastOwnBlob) return;
+    try {
+      vault = await decryptJSON(key, changes.vault.newValue);
+      const ids = new Set(vault.accounts.map((a) => a.id));
+      [...selected].forEach((id) => { if (!ids.has(id)) selected.delete(id); });
+      render();
+    } catch (_) { /* key no longer matches (master password reset elsewhere): leave as is */ }
+  });
 }
 
 // ============================ static handlers ============================
 function wireStaticHandlers() {
+  $('tfaCancel').addEventListener('click', () => { $('tfaSave').textContent = 'Save'; closeTfaModal(); });
+  $('tfaSave').addEventListener('click', saveTfa);
+  $('tfaModal').addEventListener('click', (e) => {
+    if (e.target === $('tfaModal')) { $('tfaSave').textContent = 'Save'; closeTfaModal(); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('tfaModal').classList.contains('hidden')) {
+      $('tfaSave').textContent = 'Save';
+      closeTfaModal();
+    }
+  });
+  $('sideClose').append(icon('close')); $('sideClose').addEventListener('click', () => openSide(null));
+  for (const [id, w] of [['addBtn', 'add'], ['genBtn', 'gen'], ['setBtn', 'settings']]) $(id).addEventListener('click', () => openSide(w));
   $('unlockBtn').addEventListener('click', doUnlock);
   $('mp').addEventListener('keydown', (e) => { if (e.key === 'Enter') doUnlock(); });
   $('lockNow').addEventListener('click', () => lockNow('Locked.'));
@@ -462,12 +693,9 @@ function wireStaticHandlers() {
 
   $('revealAll').addEventListener('click', () => {
     const anyHidden = rowRefs.some(({ a }) => !revealed.has(a.id));
-    if (anyHidden && !confirm('Show every password on screen? Anyone who can see this display, or a screenshot of it, will see them too.')) return;
-    rowRefs.forEach((ref) => {
-      const isOn = revealed.has(ref.a.id);
-      if (anyHidden ? !isOn : isOn) toggleReveal(ref.a, ref.txt, ref.eye);
-    });
-    $('revealAll').textContent = anyHidden ? 'Hide all' : 'Reveal all';
+    const flip = () => { rowRefs.forEach((ref) => { const isOn = revealed.has(ref.a.id); if (anyHidden ? !isOn : isOn) toggleReveal(ref.a, ref.txt, ref.eye); }); $('revealAll').textContent = anyHidden ? 'Hide all' : 'Show all'; };
+    if (!anyHidden) return flip();
+    ask({ title: 'Show every password?', body: 'Anyone who can see this screen will see them too. They hide again after 30 seconds.', go: 'Show them', run: async () => flip() });
   });
 
   $('exportBtn').addEventListener('click', async () => {
@@ -480,15 +708,6 @@ function wireStaticHandlers() {
     a.download = `rekey-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast('Encrypted backup downloaded');
+    toast('Backup saved');
   });
-}
-
-let toastT = null;
-function toast(msg) {
-  let el = document.querySelector('.toast');
-  if (!el) { el = document.createElement('div'); el.className = 'toast'; document.body.appendChild(el); }
-  el.textContent = msg;
-  clearTimeout(toastT);
-  toastT = setTimeout(() => el.remove(), 3200);
 }

@@ -8,7 +8,17 @@
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+// 0.1.38: in 8 KB pieces. Spreading the whole encrypted vault into one fromCharCode call put every
+// byte on the call stack; once a real vault (Alex: 166 accounts + history) passed a few hundred KB
+// the service worker threw "Maximum call stack size exceeded", so EVERY background vault write
+// failed (password changes, sign-in heals, captures) while reads kept working. Found 2 Dec 2026
+// 12:45 PM from the change trail. Lab vaults were tiny and never hit it.
+const b64 = (buf) => {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x2000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x2000));
+  return btoa(bin);
+};
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export function randomSaltB64() { return b64(crypto.getRandomValues(new Uint8Array(16))); }
@@ -87,12 +97,26 @@ export function newId(prefix) { return prefix + '_' + Math.random().toString(36)
 
 // The no-lockout commit, modelled in DATA: the new secret only becomes "current"
 // AFTER it is verified, and the old secret is archived into history (never silently lost).
+// 0.1.48: every password a login has had, newest first, so an old one can always be found again.
+// prevSecret only ever held the last one, and other managers keep 5 (Bitwarden) or two weeks (Proton).
+export const PAST_MAX = 100;
+export function withPast(account, oldSecret, when = new Date().toISOString()) {
+  if (!account || !oldSecret || oldSecret === account.secret) return account;
+  const rest = (account.past || []).filter((p) => p && p.secret !== oldSecret && p.secret !== account.secret);
+  return { ...account, past: [{ secret: oldSecret, at: when }, ...rest].slice(0, PAST_MAX) };
+}
+
 export function commitRotation(account, newSecret, when = new Date().toISOString()) {
   const oldSecret = account.secret;
   // Keep the OLD password as prevSecret and mark the rotation 'pending' — it's only truly
   // proven once you actually sign in with the new one. reconcileCapturedLogin() (below)
   // confirms it or auto-reverts, so a change that didn't really take can't lock you out.
-  const updated = { ...account, secret: newSecret, lastRotated: when, status: 'fresh', breachCount: 0, prevSecret: oldSecret, verify: 'pending' };
+  // 0.1.23: "suspect" means the site rejected the OLD password. It says nothing about the new
+  // one, and leaving it on made Rekey refuse to fill the password it had just saved (fifth
+  // recording, 15 Nov 2026 9:40 AM: "Your saved password was rejected last time").
+  // 0.1.49: a finished change also ends any "change not finished" note (draftSecret).
+  const { suspect: _wasSuspect, draftSecret: _draft, ...clean } = account;
+  const updated = withPast({ ...clean, secret: newSecret, lastRotated: when, status: 'fresh', breachCount: 0, prevSecret: oldSecret, verify: 'pending' }, oldSecret, when);
   const receipt = {
     id: newId('r'), accountId: account.id, site: account.site, when,
     // Honest history: a fresh rotation is NOT verified yet — it only becomes verified once a
@@ -132,12 +156,82 @@ export function pruneHistoryForAccount(history, accountId) {
 // Returns the updated account, or null if there's nothing to reconcile.
 export function reconcileCapturedLogin(account, capturedSecret) {
   if (!account || account.verify !== 'pending') return null;
-  const { prevSecret, ...rest } = account;
+  // The captured password just WORKED, so whatever it settles on is not "rejected" any more. 0.1.27
+  // kept the suspect flag here: after "Use previous password" got Alex back in, the vault held the
+  // right password but still refused to fill it (two-step e2e case H, 1 Dec 2026).
+  const { prevSecret, suspect: _s, suspectAt: _sa, ...rest } = account;
   if (capturedSecret === account.secret) return { ...rest, verify: 'ok' };
   if (prevSecret && capturedSecret === prevSecret) {
-    return { ...rest, secret: prevSecret, verify: 'reverted' };
+    return withPast({ ...rest, secret: prevSecret, verify: 'reverted' }, account.secret);
   }
   return { ...rest, secret: capturedSecret, verify: 'ok' };
+}
+
+// ---- Password changed on the site's own change form ------------------------------------
+// Rekey used to learn a password exactly two ways: a successful login, or its own generate-&-fill.
+// A change form matched neither - login capture rejects it (its boxes are not a login) and
+// generate-&-fill refuses to run on a page with a current-password box (F3: never clobber it).
+// So changing your password on a site's settings page left the vault holding the OLD one, with
+// no signal that anything had happened. Alex hit this on Spotify: generated once, changed again
+// by hand, and ended up guessing at his own account.
+//
+// This works out what a CONFIRMED change means for the vault. Pure, so it is directly testable;
+// background.js does the storage. Only ever called once the site has visibly accepted the change.
+export function planPasswordChange(accounts, change, hostMatch, when = new Date().toISOString()) {
+  const password = change && change.password;
+  if (!password) return { action: 'none' };
+  const host = String((change && change.host) || '').replace(/^www\./, '').toLowerCase();
+  if (!host) return { action: 'none' };
+
+  const cands = (accounts || []).filter((a) => a && !isSampleAccount(a)
+    && a.authType !== 'sso' && a.authType !== 'passkey'
+    && accountMatchesHost(a, host, hostMatch));
+
+  // Which account did they just change? The password typed into the CURRENT box is the strongest
+  // signal there is: it is the one that was demonstrably working seconds ago. prevSecret counts
+  // too, because an unproven rotation may already have put the vault out of step with the site.
+  const cur = (change && change.current) || '';
+  const user = String((change && change.username) || '').toLowerCase();
+  const pick = (cur && cands.find((a) => a.secret === cur || a.prevSecret === cur))
+    || (user && cands.find((a) => (a.username || '').toLowerCase() === user))
+    || (cands.length === 1 ? cands[0] : null)
+    || cands.find((a) => !a.suspect)
+    || cands[0]
+    || null;
+
+  if (pick) {
+    const index = accounts.indexOf(pick);
+    // Already up to date and already proven - nothing to record.
+    if (pick.secret === password && pick.verify !== 'pending') return { action: 'none' };
+    // Keep the password that genuinely still worked. While a rotation is 'pending' the stored
+    // secret was never proven (a generate-&-fill the site may have refused), so prevSecret - not
+    // that pending secret - is the real fallback. Overwriting prevSecret with an unproven
+    // password is precisely what makes "restore the old one" hand back something that never
+    // worked, which is the trap Alex fell into.
+    const trueOld = (pick.verify === 'pending' && pick.prevSecret) ? pick.prevSecret : pick.secret;
+    const { updated, receipt } = commitRotation({ ...pick, secret: trueOld }, password, when);
+    delete updated.suspect; // the site just accepted this password, so it is not suspect
+    // The site SAID the change went through ("Your password has been updated"): that is proof,
+    // not a guess, so the next sign-in gets the one-click "Fill & sign in" instead of the
+    // unconfirmed-change card. prevSecret stays for Undo and the popup's restore (Row 11, 2 Oct 2026).
+    if (change && change.accepted) { updated.verify = 'ok'; receipt.verified = true; receipt.verifiedAt = when; }
+    // Undo for the on-page "Rekey saved your new password" card, same rules as an automatic
+    // update (undoAdoptedSecret): 10 minutes, and only while the vault still holds this password.
+    const undo = { secret: pick.secret, suspect: !!pick.suspect, verify: pick.verify, adopted: password, at: Date.parse(when) || Date.now() };
+    if (pick.prevSecret) undo.prevSecret = pick.prevSecret;
+    updated.undo = undo;
+    return { action: 'update', index, updated, receipt };
+  }
+
+  // No account here yet. Changing a password on a site's own change form is about as strong as
+  // evidence of an account gets - far stronger than a login attempt - and it is the case Alex
+  // described as "it did not save it into my Rekey accounts at all". Username is often blank on
+  // a change form (there is nothing to type it into); the vault is editable.
+  const account = newAccount(host, (change && change.username) || '', password);
+  account.status = 'fresh';
+  account.lastRotated = when;
+  if (change && change.accepted) account.verify = 'ok';
+  return { action: 'create', account };
 }
 
 // Manual one-click undo: put the previous password back (used when the user knows the new
@@ -145,7 +239,7 @@ export function reconcileCapturedLogin(account, capturedSecret) {
 export function revertRotation(account) {
   if (!account || !account.prevSecret) return account;
   const { prevSecret, ...rest } = account;
-  return { ...rest, secret: prevSecret, verify: 'reverted' };
+  return withPast({ ...rest, secret: prevSecret, verify: 'reverted' }, account.secret);
 }
 
 export function newAccount(site, username, secret) {
@@ -165,16 +259,83 @@ export function markSuspect(account) {
 
 // A password we just SAW work (captured on a successful login) is authoritative. Adopt it as the
 // current secret and clear any suspect/pending flags. Returns the same object if nothing changed.
-export function adoptWorkingSecret(account, secret) {
+export function adoptWorkingSecret(account, secret, now = Date.now()) {
   if (!account || !secret) return account;
   if (account.secret === secret && !account.suspect && account.verify !== 'pending') return account;
-  const { prevSecret, ...rest } = account;
-  return { ...rest, secret, suspect: false, verify: 'ok' };
+  const { prevSecret, undo: _oldUndo, ...rest } = account;
+  // Keep what we replaced for a short while, so the on-page "Rekey updated your saved password"
+  // card can offer a real Undo (29 Sep 2026: the update used to happen silently, with no way back).
+  const undo = { secret: account.secret, suspect: !!account.suspect, verify: account.verify, adopted: secret, at: now };
+  if (prevSecret) undo.prevSecret = prevSecret;
+  return withPast({ ...rest, secret, suspect: false, verify: 'ok', undo }, account.secret, new Date(now).toISOString());
+}
+
+// How long the Undo on an automatic password update stays available.
+export const UNDO_WINDOW_MS = 10 * 60 * 1000;
+
+// Put back what adoptWorkingSecret replaced. Only while the window is open AND the account still
+// holds the password we adopted (anything changed since then wins; Undo must never clobber it).
+// Returns the restored account, or null when there is nothing (safe) to undo.
+export function undoAdoptedSecret(account, now = Date.now()) {
+  if (!account || !account.undo) return null;
+  const u = account.undo;
+  if (account.secret !== u.adopted) return null;
+  if (!u.at || now - u.at > UNDO_WINDOW_MS) return null;
+  const { undo: _u, prevSecret: _p, ...rest } = account;
+  const restored = { ...rest, secret: u.secret, suspect: !!u.suspect };
+  if (u.verify === undefined) delete restored.verify; else restored.verify = u.verify;
+  if (u.prevSecret) restored.prevSecret = u.prevSecret;
+  return restored;
 }
 
 // Should this saved account be offered for autofill? Suspect and sample accounts are held back.
 export function isOfferable(account) {
-  return !!account && !account.suspect && !isSampleAccount(account);
+  // 0.1.48: archived logins, and ones set to "Never fill" in the web vault, are kept but not offered.
+  return !!account && !account.suspect && !account.archived && account.match !== 'never' && !isSampleAccount(account);
+}
+
+// What to offer for a saved account at FILL time. "Keeping the old until the new works" is the
+// promise on the tin and it has to hold here, not just in the vault: while verify === 'pending'
+// the stored secret is one Rekey generated that the site never confirmed, and prevSecret is the
+// one that demonstrably worked. Both travel to the page together, so the prompt can put the
+// proven password one click away instead of leaving a rejection as a dead end.
+// secure.royalbank.com, 27 Aug 2026: an unproven 20-character password was filled, the bank
+// answered 400, and the password that worked was sitting in prevSecret the whole time.
+// Which saved copy to fill when a site has more than one (0.1.40). The vault used to hand over
+// whichever copy came first, so a duplicate saved without a username (a Save with an empty
+// username box sits next to the real login) filled the password and left the username box empty.
+// last.fm, 4 Dec 2026: 2 copies, the card showed no username and nothing filled the box.
+// Order: a password the site has confirmed, then the most recently set one, then a copy that has a
+// username, then vault order. If the winner has no username, take it from a copy with the same
+// password, or from the site's copies when they all agree on one username.
+export function pickFillAccount(cands) {
+  const list = (Array.isArray(cands) ? cands : []).filter(Boolean);
+  if (!list.length) return null;
+  const ts = (a) => Math.max(Date.parse(a.lastRotated || '') || 0, Date.parse(a.addedAt || '') || 0);
+  const ranked = list.map((a, i) => ({ a, i })).sort((x, y) =>
+    ((y.a.verify === 'ok') - (x.a.verify === 'ok'))
+    || (ts(y.a) - ts(x.a))
+    || ((!!(y.a.username || '').trim()) - (!!(x.a.username || '').trim()))
+    || (x.i - y.i));
+  const acct = ranked[0].a;
+  let username = (acct.username || '').trim();
+  if (!username) {
+    const same = list.find((a) => (a.username || '').trim() && a.secret === acct.secret);
+    if (same) username = same.username.trim();
+    else {
+      const names = [...new Set(list.map((a) => (a.username || '').trim()).filter(Boolean).map((u) => u.toLowerCase()))];
+      if (names.length === 1) username = list.find((a) => (a.username || '').trim().toLowerCase() === names[0]).username.trim();
+    }
+  }
+  return { acct, username };
+}
+
+export function fillOffer(account) {
+  if (!account) return null;
+  const pending = account.verify === 'pending' && !!account.prevSecret && account.prevSecret !== account.secret;
+  const out = { username: account.username || '', secret: account.secret, pending };
+  if (pending) out.altSecret = account.prevSecret;
+  return out;
 }
 
 // ---- Cross-domain auth linking (e.g. a site whose sign-in redirects to a shared auth host) ----
@@ -184,8 +345,14 @@ export function isOfferable(account) {
 // import. Matches the account's own site OR any of its confirmed loginHosts.
 export function accountMatchesHost(account, host, hostMatch) {
   if (!account || typeof hostMatch !== 'function') return false;
+  // 0.1.48: "Only this exact address" (set in the web vault). login.example.com stays apart from example.com.
+  if (account.match === 'host') {
+    const bare = (h) => String(h || '').toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').split(/[/:?#]/)[0];
+    return [account.site, ...(Array.isArray(account.loginHosts) ? account.loginHosts : [])].some((s) => bare(s) === bare(host));
+  }
   if (hostMatch(host, account.site)) return true;
-  return (account.loginHosts || []).some((h) => hostMatch(host, h));
+  const lh = account.loginHosts;
+  return Array.isArray(lh) ? lh.some((h) => hostMatch(host, h)) : (typeof lh === 'string' ? hostMatch(host, lh) : false);
 }
 
 // Add a confirmed extra login host to an account (deduped). Returns a new account object.
@@ -248,8 +415,23 @@ export function breachedRotatable(accounts) {
 export function filterAccounts(accounts, q) {
   q = (q || '').trim().toLowerCase();
   if (!q) return accounts;
-  return accounts.filter((a) => (a.site || '').toLowerCase().includes(q) || (a.username || '').toLowerCase().includes(q));
+  // 0.1.19: a pasted address ("https://account.microsoft.com/") used to match nothing, because
+  // sites are stored as bare domains. Compare on the host, and on the root domain when it is one.
+  const qHost = q.replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0].split('?')[0].split(':')[0];
+  const qRoot = qHost.includes('.') ? registrableDomain(qHost) : '';
+  // Outlook, Hotmail, Live and MSN mail all sign in with one Microsoft account, which may be
+  // saved under any of these domains. Typing one of the names finds all of them.
+  const msQuery = /^(outlook|hotmail|msn|live|microsoft|office)/.test(qHost);
+  return accounts.filter((a) => {
+    const site = (a.site || '').toLowerCase();
+    if (site.includes(q) || (a.username || '').toLowerCase().includes(q)) return true;
+    if (qHost && site.includes(qHost)) return true;
+    const root = registrableDomain(site);
+    if (qRoot && root === qRoot) return true;
+    return msQuery && MICROSOFT_DOMAINS.has(root);
+  });
 }
+const MICROSOFT_DOMAINS = new Set(['microsoft.com', 'live.com', 'outlook.com', 'hotmail.com', 'msn.com', 'office.com', 'microsoftonline.com']);
 
 // Rank an account by risk so the scariest float to the top (lower = more urgent).
 export function riskRank(a) {
@@ -490,7 +672,13 @@ export function dedupeAccounts(accounts) {
   }
   const merged = [];
   let removed = 0;
-  for (const group of groups.values()) {
+  // 0.1.48: logins with things only the web vault can add (files, extra fields, fill rules, an
+  // archive mark) are never folded into another entry, because the fold would drop them.
+  const own = (a) => !!(a.archived || a.match || a.reprompt || (a.fields || []).length || (a.files || []).length || (a.passkeys || []).length);
+  for (const all of groups.values()) {
+    merged.push(...all.filter(own));
+    const group = all.filter((a) => !own(a));
+    if (!group.length) continue;
     if (group.length === 1) { merged.push(group[0]); continue; }
     // Never merge across different auth types (e.g. a real SSO entry vs a password one).
     const byType = new Map();
@@ -500,9 +688,23 @@ export function dedupeAccounts(accounts) {
       byType.get(t).push(a);
     }
     for (const sub of byType.values()) {
-      if (sub.length === 1) { merged.push(sub[0]); continue; }
-      removed += sub.length - 1;
-      merged.push(mergeGroup(sub, statusRank));
+      // Only merge true duplicates: same password (or one side has none yet). Two logins on
+      // the same root domain with DIFFERENT passwords are separate accounts (mail.uni.edu vs
+      // portal.uni.edu); merging them would silently throw a saved password away.
+      const bySecret = new Map();
+      const blanks = [];
+      for (const a of sub) {
+        if (!a.secret) { blanks.push(a); continue; }
+        if (!bySecret.has(a.secret)) bySecret.set(a.secret, []);
+        bySecret.get(a.secret).push(a);
+      }
+      const clusters = [...bySecret.values()];
+      if (blanks.length) { if (clusters.length) clusters[0].push(...blanks); else clusters.push(blanks); }
+      for (const c of clusters) {
+        if (c.length === 1) { merged.push(c[0]); continue; }
+        removed += c.length - 1;
+        merged.push(mergeGroup(c, statusRank));
+      }
     }
   }
   return { accounts: merged, removed };

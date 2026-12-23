@@ -275,5 +275,17 @@ const RECIPE = {
   ok('email-code login page is detected (stage:passwordless)', res.stage === 'passwordless');
 }
 
+// 11. 0.1.49: the vault must get what the site got. A short box, a page that cuts, a page that strips.
+{
+  const page = (attr, script) => { const d = makePage(); const n = document.getElementById('newpass'), c = document.getElementById('confirm'); if (attr) { n.setAttribute('maxlength', attr); c.setAttribute('maxlength', attr); } if (script) [n, c].forEach((el) => el.addEventListener('input', () => script(el))); return d; };
+  const PW = 'abcdefghijkL7$mnopqr';
+  let d = page('12'); let r = await rotateInPage(RECIPE, 'OLDPW', PW);
+  ok('box of 12: the password is cut to fit and reported', r.ok && r.used.length === 12 && /[A-Z]/.test(r.used) && /\d/.test(r.used) && /\$/.test(r.used)); ok('...and it is exactly what the site saved', d.server.changedTo === r.used);
+  d = page('', (el) => { if (el.value.length > 14) el.value = el.value.slice(0, 14); }); r = await rotateInPage(RECIPE, 'OLDPW', PW);
+  ok('page cuts it while typing: the cut one is reported', r.ok && r.used === PW.slice(0, 14) && d.server.changedTo === r.used);
+  d = page('', (el) => { el.value = el.value.replace(/[a-z]/g, ''); }); r = await rotateInPage(RECIPE, 'OLDPW', PW);
+  ok('page strips most of it: nothing is sent', !r.ok && r.stage === 'filled' && d.server.changedTo === null);
+}
+
 console.log('\n' + (fail === 0 ? '✅ ALL ROTATION TESTS PASSED' : '❌ ' + fail + ' FAILED') + '  (' + pass + '/' + (pass + fail) + ')');
 process.exit(fail === 0 ? 0 : 1);

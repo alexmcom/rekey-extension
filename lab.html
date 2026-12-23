@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rekey Lab Recorder</title>
+<style>
+  :root{--ink:#161022;--ink2:#241a36;--line:#372a4d;--muted:#a99cc2;--violet:#9a7fd0;--paper:#f6f1fb;--ok:#43c98a;--warn:#f0b64a}
+  *{box-sizing:border-box} body{margin:0;background:var(--ink);color:var(--paper);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-size:14px}
+  main{max-width:760px;margin:0 auto;padding:28px 16px}
+  h1{font-family:Georgia,serif;font-style:italic;font-weight:normal;font-size:26px;margin:0 0 4px}
+  p{color:var(--muted);line-height:1.5;margin:6px 0}
+  .card{background:var(--ink2);border:1px solid var(--line);border-radius:12px;padding:16px;margin:16px 0}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .btn{background:var(--ink);color:var(--paper);border:1px solid var(--line);border-radius:9px;padding:8px 13px;font:inherit;cursor:pointer}
+  .btn.main{border-color:var(--violet)} .btn:disabled{opacity:.5;cursor:default}
+  .state{font-weight:600} .on{color:var(--ok)} .off{color:var(--warn)}
+  table{width:100%;border-collapse:collapse;font-size:12.5px} td,th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}
+  th{color:var(--muted);font-weight:normal} .wrap{overflow-x:auto} .spacer{flex:1}
+</style></head>
+<body><main>
+  <h1>Lab Recorder</h1>
+  <p>Saves real login, sign-up and change-password pages so the Rekey test lab can replay them and catch bugs. Off by default.</p>
+  <div class="card">
+    <div class="row"><span>Recorder is</span> <span id="state" class="state">...</span><span class="spacer"></span>
+      <button class="btn main" id="toggle">...</button></div>
+    <p>When on, it only acts on pages with a password box, plus the one page after you submit. It never saves what you type. Emails, numbers and tokens are masked. Scripts are not saved. Nothing leaves this browser until you export.</p>
+    <p id="auto"></p>
+    <p>Limits: 4 snapshots per page, about 600 KB per page, the newest 25 pages, 8 MB total. Older ones are dropped automatically.</p>
+  </div>
+  <div class="card">
+    <div class="row"><b id="count">0 recordings</b><span class="spacer"></span>
+      <button class="btn main" id="export">Save now</button><button class="btn" id="clear">Clear all</button></div>
+    <p>With auto-save on, recordings are written to one file, <code>Downloads/rekey-lab/rekey-lab-latest.json</code>, every 6 hours when there is something new, and 2 minutes after a recording that looks like a bug. The test lab reads it from there. You don't need to do anything.</p>
+    <div class="wrap"><table><thead><tr><th>When</th><th>Site</th><th>Why</th><th>Snaps</th><th>Bug flags</th><th>Size</th></tr></thead><tbody id="list"></tbody></table></div>
+  </div>
+</main><script type="module" src="lab.js"></script></body></html>

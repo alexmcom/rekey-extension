@@ -4,7 +4,7 @@ Rekey — real-site page capturer (feeds the F11 test battery)
 ============================================================
 Opens a real browser (headless), visits real login / signup / reset pages,
 lets the JavaScript render, and saves each page's RENDERED HTML into
-  product/extension/fixtures/realsite/cap-<slug>.html
+  fixtures/realsite/cap-<slug>.html
 plus a stub <slug>.json the battery can read.
 
 WHY a real browser: modern login pages build their forms with JavaScript, so a
@@ -21,9 +21,9 @@ ONE-TIME SETUP (paste each line in Terminal, press Enter, wait):
   python3 -m playwright install chromium
 
 RUN IT (paste, Enter):
-  python3 "/Users/alex/Claude/Projects/New Business plan to make money/product/extension/capture-realsite.py"
+  python3 capture-realsite.py
 
-Then tell Claude "captured" — it reads the pages and runs the battery.
+Then run: node test-realsite-battery.js
 
 Notes: this only visits PUBLIC pages and saves their HTML. It does NOT log in,
 type anything, or touch your accounts. Edit SITES below to add pages you care about.

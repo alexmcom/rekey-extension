@@ -20,6 +20,8 @@
 //     "findNewPasswordFields": { "newPass": true, "confirm": true } | null,
 //     "detectLoginError":     true | false,
 //     "looksLikeChangePassword": true | false,
+//     "findChangePasswordForm": { "current": "name-or-id", "newPass": "name-or-id", "confirm": "name-or-id" } | null,
+//     "saveButton":           "name-or-id of the button that commits a password change",
 //     "classifyOutcome":      "success" | "failure" | "pending",
 //     "extractLogin":         { "username": "me@x.com", "password": "hunter2" }
 //   }
@@ -29,7 +31,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
-import { extractLogin, looksLikeChangePassword, detectLoginError, classifyOutcome } from './capture-core.js';
+import { extractLogin, looksLikeChangePassword, detectLoginError, classifyOutcome, findChangePasswordForm, changeSaveControlFor } from './capture-core.js';
 import { findLoginFields, findNewPasswordFields } from './autofill-core.js';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'realsite');
@@ -102,6 +104,26 @@ function run() {
       const f = primaryForm(doc);
       ok(`${base}: looksLikeChangePassword == ${e.looksLikeChangePassword}`, !!f && looksLikeChangePassword(f) === e.looksLikeChangePassword);
     }
+    if ('findChangePasswordForm' in e) {
+      const r = findChangePasswordForm(doc);
+      if (e.findChangePasswordForm === null) ok(`${base}: findChangePasswordForm is null (not a change form)`, r == null, r && 'wrongly matched');
+      else {
+        ok(`${base}: findChangePasswordForm found the form`, !!(r && r.newPass && r.current));
+        const nameOf = (el) => (el && (el.name || el.id)) || '';
+        for (const k of ['current', 'newPass', 'confirm']) {
+          if (e.findChangePasswordForm[k] === null) {
+            ok(`${base}: ${k} field is absent`, !!r && !r[k], r && `got ${nameOf(r[k])}`);
+          } else if (e.findChangePasswordForm[k]) {
+            ok(`${base}: ${k} field is ${e.findChangePasswordForm[k]}`,
+              !!r && nameOf(r[k]) === e.findChangePasswordForm[k], r && `got ${nameOf(r[k])}`);
+          }
+        }
+      }
+    }
+    if ('saveButton' in e) {
+      const btn = doc.querySelector(`#${e.saveButton}, [name="${e.saveButton}"]`);
+      ok(`${base}: the save button is recognised (submit-less SPA gap)`, !!btn && changeSaveControlFor(btn) === btn);
+    }
     if ('classifyOutcome' in e) {
       ok(`${base}: classifyOutcome == ${e.classifyOutcome}`, classifyOutcome(doc, url) === e.classifyOutcome);
     }
@@ -113,10 +135,10 @@ function run() {
     }
 
     // Label-free smoke flag: a page that clearly has a password field but the engine
-    // finds NEITHER a login nor a new-password form is almost certainly a real miss.
+    // finds NO login, new-password OR change form is almost certainly a real miss.
     if (!('findLoginFields' in e) && !('findNewPasswordFields' in e)) {
       const hasPw = !!doc.querySelector('input[type="password"]');
-      if (hasPw && !findLoginFields(doc) && !findNewPasswordFields(doc)) {
+      if (hasPw && !findLoginFields(doc) && !findNewPasswordFields(doc) && !findChangePasswordForm(doc)) {
         flags++;
         console.log(`FLAG ${base}: has a password field but engine detected no login AND no new-password form — likely a miss to review`);
       }

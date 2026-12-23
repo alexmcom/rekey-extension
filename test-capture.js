@@ -181,6 +181,59 @@ function setup(html, url = 'https://www.example.com/login') {
   if (falsePos.length) console.log('   false positives: ' + JSON.stringify(falsePos));
 }
 
+// 18b. Account-settings copy is not a sign-in error (ifttt.ai/settings, Lab Recorder 9 Dec 2026,
+// recording mxfea7i8-6r93no): "...see something you don't recognize?" matched the bare
+// "don't recognize" phrase, so the page with the change form read as a failed login.
+{
+  const innocent = [
+    "Lost a device, or see something you don\u2019t recognize? Use \u201cSign out of all other devices\u201d to be sure you're signed out everywhere else.",
+    "Lost a device, or see something you don't recognize? Sign out of all other devices.",
+    "If you don't recognize this sign-in, change your password.",
+    "Didn't recognise a device below? Remove it.",
+  ];
+  const fp = [];
+  for (const w of innocent) {
+    setup(`<form><input type="password" name="password"></form><p>${w}</p>`, 'https://ifttt.ai/settings');
+    if (detectLoginError(document)) fp.push(w);
+  }
+  ok('settings-page "don\'t recognize" copy is NOT a login error (ifttt)', fp.length === 0);
+  if (fp.length) console.log('   false positives: ' + JSON.stringify(fp));
+  const real = [
+    "We don't recognise that email address",
+    "We didn't recognize that username or password",
+    "Sorry, we don't recognize those details",
+    "We do not recognize your login details",
+    "We don't recognize this email. Try again or create an account.",
+  ];
+  const missed = [];
+  for (const w of real) {
+    setup(`<form><input type="text"><input type="password"></form><div role="alert">${w}</div>`);
+    if (!detectLoginError(document)) missed.push(w);
+  }
+  ok('real "we don\'t recognize that email/password" errors still detected (' + real.length + ')', missed.length === 0);
+  if (missed.length) console.log('   missed: ' + JSON.stringify(missed));
+}
+
+// 18c. A LINK titled like an error is not an error (1password.community forum thread, Lab Recorder
+// 11 Dec 2026, recording mxj3meqc-zs5a5l): the "Related topics" sidebar lists a forum topic called
+// "That didn't work. Check your password and try again." next to a closed sign-in modal, so the
+// thread page read as a failed login. Link text is a title pointing elsewhere, never a message.
+{
+  setup(`<div class="modal" style="display:none"><form name="login"><input type="text" name="u"><input type="password" name="login[password]"></form></div>
+    <div><span><div class="box"><h3>Related topics</h3><ul><li><h4><a href="/topic/show">That didn't work. Check your password and try again.</a><span class="icon">icon</span></h4></li>
+    <li><h4><a href="/t/2">Incorrect password after update</a></h4></li></ul></div></span></div>`,
+    'https://www.1password.community/1password-at-home-31/auto-generated-password-for-external-hard-drive-incorrect-26463');
+  ok('forum topic LINK titled like a password error is NOT a login error (1password.community)', !detectLoginError(document));
+  const missed = [];
+  for (const h of [
+    `<form><input type="text"><input type="password"></form><div class="err">Incorrect password. <a href="/reset">Reset it</a></div>`,
+    `<form><input type="text"><input type="password"></form><p>That didn't work. Check your password and try again. <a href="/help">Help</a></p>`,
+    `<form><input type="text"><input type="password"></form><div role="alert"><a href="/reset">Wrong password. Reset it?</a></div>`,
+  ]) { setup(h); if (!detectLoginError(document)) missed.push(h.slice(60, 140)); }
+  ok('real errors that merely CONTAIN a link are still detected (3)', missed.length === 0);
+  if (missed.length) console.log('   missed: ' + JSON.stringify(missed));
+}
+
 // 19. THE HOLE: redirect to a non-auth URL, error wording we don't know, login form still there.
 {
   setup(`<div class="msg">Something went wrong. Give it another go.</div>
@@ -458,6 +511,54 @@ const GOODLIFE = `<div class="c-login-block"><form class="c-form" name="login-fo
     <button type="submit">Create account</button></form>`);
   ok('empty signup pair captures nothing', credentialsForSubmitClick(document, document.querySelector('button')) === null);
 }
+
+
+// ── R3. secure.royalbank.com, 27 Aug 2026 ─────────────────────────────────────
+// A multi-step sign-in answers a bad password by throwing you back to the USERNAME step, which
+// has no password box at all. detectLoginError used to bail on sight of that, so the rejection
+// was invisible: the filled password was never flagged suspect and Rekey kept offering it.
+{
+  setup(`<body><div role="alert">The password you entered is incorrect.</div>
+    <input id="userName" type="text"><a id="signinNext">Next</a></body>`,
+    'https://secure.royalbank.com/statics/login-service-ui/index#/full/signin');
+  ok('a sign-in error on a step with no password box is still detected',
+    detectLoginError(document) === true);
+}
+{
+  setup(`<body><h1>Account summary</h1><p>Your last sign-in was incorrect only if you say so.</p></body>`,
+    'https://www1.royalbank.com/sgw1/olb/index-en#/summary');
+  ok('a page off the auth flow with no password box is not scanned for errors',
+    detectLoginError(document) === false);
+}
+{
+  setup(`<body><h1>Welcome back</h1><p>Signed in.</p></body>`,
+    'https://example.com/login/success');
+  ok('an auth-ish URL with no error text is not a failure',
+    detectLoginError(document) === false);
+}
+
+// F16. leolist.cc (Lab Recorder, 22 Nov 2026, 5 false alarms): every page carries a closed sign-in
+// modal whose error paragraphs sit in the DOM with style="display:none". Hidden error text is not
+// a rejection - reading it would mark a good password suspect on any page with such a modal.
+{
+  setup(`<div class="ll-modal js-modal" id="modal-auth"><form><input type="email" name="login_email">
+    <input type="password" name="login_password" class="auth__input">
+    <p class="auth__error auth__error--standalone" id="auth-global-error" style="display: none;">
+      Something went wrong. You can try again or contact our customer support team</p>
+    <button type="submit">Sign In</button></form></div>
+    <div class="ll-modal js-modal" id="modal-password-recovery"><p>No worries. Type in your email and we'll send you a new password</p>
+    <div> <p class="auth__error js-generic-error" style="display: none;">Something went wrong. You can try again or <a href="/kb">contact us</a></p> </div></div>
+    <div class="auth-mfa__errors"><p class="auth__error" id="mfa-incorrect-code" style="display: none;">Incorrect code. Please try again</p></div>`,
+    'https://www.leolist.cc/personals/female-escorts/greater-toronto');
+  ok('F16: error text inside display:none is NOT a login error (leolist hidden modal)', detectLoginError(document) === false);
+  setup(`<form><input type="email"><input type="password"><p hidden>Incorrect password. Try again.</p>
+    <div role="alert" style="visibility:hidden">Incorrect password.</div><button>Sign in</button></form>`);
+  ok('F16: error text in [hidden] / visibility:hidden alert is NOT a login error', detectLoginError(document) === false);
+  setup(`<form><input type="email"><input type="password"><p style="display:none">Incorrect password.</p>
+    <p class="err">Incorrect password. Try again.</p><button>Sign in</button></form>`);
+  ok('F16: a visible error next to a hidden one is still detected', detectLoginError(document) === true);
+}
+
 
 console.log('\n' + (fail === 0 ? '✅ ALL CAPTURE TESTS PASSED' : '❌ ' + fail + ' FAILED') + '  (' + pass + '/' + (pass + fail) + ')');
 process.exit(fail === 0 ? 0 : 1);

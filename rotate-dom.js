@@ -26,6 +26,21 @@ export async function rotateInPage(recipe, currentPw, newPw) {
     if (desc && desc.set) desc.set.call(el, val); else el.value = val;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.value === val;
+  };
+  // 0.1.49: a password longer than the box allows gets cut, by the page or by the site. Cut it
+  // ourselves first, and keep every kind of character it had, so what we save is what was sent.
+  const fitTo = (pw, max) => {
+    if (!(max >= 8) || pw.length <= max) return pw;
+    const head = pw.slice(0, max).split(''), rest = pw.slice(max);
+    const kinds = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/];
+    for (const k of kinds) {
+      if (!k.test(pw) || head.some((c) => k.test(c))) continue;
+      const spare = head.findIndex((c) => kinds.some((x) => x.test(c) && head.filter((y) => x.test(y)).length > 1));
+      const from = rest.split('').find((c) => k.test(c));
+      if (spare >= 0 && from) head[spare] = from;
+    }
+    return head.join('');
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const bodyText = () => ((document.body && document.body.innerText) || '').toLowerCase();
@@ -152,9 +167,16 @@ export async function rotateInPage(recipe, currentPw, newPw) {
 
   // 2. Fill.
   if (curEl) setValue(curEl, currentPw);
+  newPw = fitTo(newPw, newEl.maxLength);
   setValue(newEl, newPw);
   if (confEl) setValue(confEl, newPw);
   await sleep(150);
+  // 0.1.49: what the box HOLDS is what the site gets, so that is what goes in the vault. A page
+  // that cuts or strips characters used to leave the site and the vault with different passwords.
+  const used = newEl.value || '';
+  if (!used || (used !== newPw && used.length < 8) || (confEl && confEl.value !== used)) {
+    return { ok: false, stage: 'filled', message: "This page changed the password as it was filled in, so nothing was sent. Old password kept." };
+  }
 
   // 3. Submit.
   submitEl.click();
@@ -166,12 +188,12 @@ export async function rotateInPage(recipe, currentPw, newPw) {
   const timeout = recipe.timeoutMs || 8000;
   const start = Date.now();
   while (Date.now() - start < timeout) {
-    if (okSignal()) return { ok: true, stage: 'done', message: 'Site confirmed the password change.' };
-    if (failSignal()) return { ok: false, stage: 'verify', message: 'Site reported an error. Old password kept.' };
-    if (detectOtp()) return { ok: false, stage: '2fa', message: 'This change needs a 2-factor code. Enter it on the page and finish the change.' };
+    if (okSignal()) return { ok: true, stage: 'done', used, message: 'Site confirmed the password change.' };
+    if (failSignal()) return { ok: false, stage: 'verify', refused: true, used, message: 'Site reported an error. Old password kept.' };
+    if (detectOtp()) return { ok: false, stage: '2fa', used, message: 'This change needs a 2-factor code. Enter it on the page and finish the change.' };
     await sleep(200);
   }
-  return { ok: false, stage: 'verify', message: 'No confirmation from the site (timed out). Old password kept.' };
+  return { ok: false, stage: 'verify', used, message: 'No confirmation from the site (timed out). Old password kept.' };
 }
 
 // Re-check whether the change ultimately succeeded — used after the user completes a

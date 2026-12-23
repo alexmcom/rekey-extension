@@ -185,7 +185,7 @@ async def main():
               return { stillThere: !!h, text: h ? h.shadowRoot.textContent : '' };
             }""")
             check("prompt: the confirmation survives long enough to read",
-                  kept["stillThere"] is True and "✓" in kept["text"], kept)
+                  kept["stillThere"] is True and kept["text"].split("}")[-1].strip() == "Filled", kept)
 
             # 6. Signing up with your OWN password (the monster.com report). The user ignores the
             #    generate card and types their own, so the only thing that can save the account is
@@ -214,6 +214,14 @@ async def main():
             await pg.wait_for_timeout(150)
             captured = await pg.evaluate("window.__captured")
             check("enter: pressing Enter in the password box captures", len(captured) >= 1, captured)
+
+            # 8. leolist.cc: closed modals hidden by a CSS class, error text pre-rendered as display:none.
+            await pg.goto(f"{BASE}/fixtures/browser/hidden-modal-errors.html")
+            hidden_err = await pg.evaluate("async () => (await import('/capture-core.js')).detectLoginError(document)")
+            check("hidden modals: CSS-hidden error/activation text is NOT a login error (leolist)", hidden_err is False, hidden_err)
+            await pg.click("#open-bad")
+            shown_err = await pg.evaluate("async () => (await import('/capture-core.js')).detectLoginError(document)")
+            check("hidden modals: once the sign-in modal opens with a visible error, it IS detected", shown_err is True, shown_err)
 
             await browser.close()
     finally:

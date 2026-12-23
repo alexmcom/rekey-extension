@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Rekey: Breach-Response Password Manager",
-  "version": "0.1.7",
+  "version": "0.1.50",
   "description": "Finds your breached passwords and walks you through fixing each one, keeping the old until the new works. Zero-knowledge.",
   "icons": {
     "16": "icons/icon16.png",
@@ -27,18 +27,72 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["capture.js"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "capture.js"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     }
   ],
   "web_accessible_resources": [
-    { "resources": ["capture-core.js", "rotate-dom.js", "capture-prompt.js", "autofill-core.js"], "matches": ["http://*/*", "https://*/*"] }
+    {
+      "resources": [
+        "capture-core.js",
+        "rotate-dom.js",
+        "capture-prompt.js",
+        "autofill-core.js",
+        "identity-core.js",
+        "twofa-core.js",
+        "lab-recorder.js",
+        "fonts/logo.woff2",
+        "fonts/source.woff2"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
   ],
-  "permissions": ["storage", "scripting", "activeTab", "tabs", "favicon"],
-  "host_permissions": ["https://api.pwnedpasswords.com/*"],
+  "permissions": [
+    "storage",
+    "scripting",
+    "activeTab",
+    "tabs",
+    "favicon",
+    "alarms",
+    "contextMenus",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://api.pwnedpasswords.com/*"
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'; base-uri 'none'; connect-src 'self' https://api.pwnedpasswords.com https://*.workers.dev"
+  },
+  "optional_permissions": [
+    "downloads",
+    "downloads.ui",
+    "clipboardRead",
+    "clipboardWrite"
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+K",
+        "mac": "Command+Shift+K"
+      }
+    },
+    "fill-login": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+U",
+        "mac": "Command+Shift+U",
+        "linux": "Alt+Shift+U"
+      },
+      "description": "Fill my login on this page"
+    }
   }
 }

@@ -1,7 +1,7 @@
 // sync.js — thin network layer for Rekey sync. Pure crypto/merge logic lives in
 // sync-core.js (unit-tested); this just talks to the Worker. The popup owns the vault
 // key, so encryption/decryption of the blob happens there — this file never sees plaintext.
-export { deriveAuthHash, mergeVaults, vaultChanged } from './sync-core.js';
+export { deriveAuthHash, mergeVaults, vaultChanged, stampChanges } from './sync-core.js';
 
 // POST a JSON body to the Worker and return { status, ...json }.
 export async function syncApi(url, path, body) {
